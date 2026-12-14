@@ -20,6 +20,7 @@ mod archive;
 mod cli;
 mod commands;
 mod config;
+mod device;
 mod doctor;
 mod errors;
 mod fsops;
@@ -27,8 +28,10 @@ mod interactive;
 mod keycmd;
 mod render;
 mod secrets;
+mod setup;
 mod ui;
 mod unlock;
+mod vault;
 
 use std::process::ExitCode;
 
@@ -64,6 +67,8 @@ fn dispatch(ui: &Ui, command: Option<Command>) -> Result<(), CliError> {
         Some(Command::Open(a)) => commands::open(ui, &a),
         Some(Command::Info(a)) => commands::info(ui, &a),
         Some(Command::Verify(a)) => commands::verify(ui, &a),
+        Some(Command::Setup) => setup::run(ui),
+        Some(Command::Vault(v)) => setup::vault(ui, &v),
         Some(Command::Key(k)) => keycmd::run(ui, &k),
         Some(Command::Doctor) => doctor::run(ui),
         Some(Command::Help { command }) => print_help_for(&command),

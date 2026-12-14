@@ -18,6 +18,7 @@ use crate::render::{Row, Tone};
 use crate::secrets::{self, Secret};
 use crate::ui::Ui;
 use crate::unlock;
+use crate::vault;
 
 const EXT: &str = "ombra";
 
@@ -29,6 +30,7 @@ fn methods_label(methods: &[&str]) -> String {
         .map(|m| match *m {
             "password" => "mot de passe",
             "recovery" => "clé de récupération",
+            "vault" => "votre coffre",
             _ => "fichier clé",
         })
         .collect::<Vec<_>>()
@@ -173,11 +175,20 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     } else {
         config.recovery_key()?
     };
-    let key_files: Vec<KeyFile> = args
+    let mut key_files: Vec<KeyFile> = args
         .key_files
         .iter()
         .map(|p| secrets::load_key_file(p))
         .collect::<Result<_, _>>()?;
+    // Sans option d'accès explicite, le coffre personnel protège le fichier.
+    let use_vault = !args.no_vault
+        && args.password_file.is_none()
+        && !args.no_password
+        && key_files.is_empty()
+        && vault::exists();
+    if use_vault {
+        recovery = None;
+    }
 
     if args.dry_run {
         return seal_dry_run(
@@ -185,13 +196,15 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
             args,
             plan.as_ref(),
             &output,
-            recovery.is_some(),
+            recovery.is_some() || (use_vault && !args.no_recovery),
             key_files.len(),
+            use_vault,
         );
     }
 
     // Le fil d'étapes n'a de sens que si l'utilisateur a quelque chose à saisir.
     let guided = ui.interactive()
+        && !use_vault
         && args.password_file.is_none()
         && !args.no_password
         && key_files.is_empty();
@@ -226,10 +239,14 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
                 },
             ),
             Row::kv(
-                "Options",
+                "Protection",
                 format!(
-                    "Argon2id {}{}",
-                    args.kdf.label(),
+                    "{}{}",
+                    if use_vault {
+                        "votre coffre".to_string()
+                    } else {
+                        format!("mot de passe · Argon2id {}", args.kdf.label())
+                    },
                     if args.compress {
                         " · compression zstd"
                     } else {
@@ -240,7 +257,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         ],
     );
 
-    if recovery.is_none() && !args.no_recovery && ui.interactive() {
+    if recovery.is_none() && !args.no_recovery && !use_vault && ui.interactive() {
         ui.warn("Aucune clé de récupération n'est configurée sur cet ordinateur.");
         ui.detail("Elle permet de récupérer vos fichiers si vous oubliez le mot de passe.");
         if ui.confirm(
@@ -254,14 +271,22 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     if guided {
         ui.steps(&SEAL_STEPS, 1);
     }
-    let password: Option<Secret> = if let Some(pf) = &args.password_file {
+    let password: Option<Secret> = if use_vault {
+        let opened = vault::unlock(ui, args.vault_password_file.as_deref())?;
+        // La clé de récupération vient du coffre authentifié, jamais de config.toml.
+        if !args.no_recovery {
+            recovery = Some(opened.recovery);
+        }
+        key_files.push(opened.profile);
+        None
+    } else if let Some(pf) = &args.password_file {
         let p = secrets::read_secret_file(pf)?;
         secrets::ensure_strong(&p)?;
         Some(p)
     } else if args.no_password || !key_files.is_empty() {
         None
     } else if ui.interactive() {
-        Some(secrets::prompt_new_password(ui)?)
+        Some(secrets::prompt_new_password(ui, "ce fichier")?)
     } else {
         return Err(CliError::usage(
             "mot de passe requis en mode non interactif",
@@ -370,6 +395,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         .map(|r| match r {
             Recipient::Password { .. } => "password",
             Recipient::Recovery(_) => "recovery",
+            Recipient::KeyFile(_) if use_vault => "vault",
             Recipient::KeyFile(_) => "keyfile",
         })
         .collect();
@@ -392,7 +418,15 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     if let Some(p) = &plan {
         rows.push(Row::kv("Contenu", content_label(p.files, p.dirs, p.bytes)));
     }
-    rows.push(Row::kv_tone("Accès", methods_label(&methods), Tone::Accent));
+    rows.push(Row::kv_tone(
+        "Accès",
+        if use_vault && recovery.is_some() {
+            "votre coffre · vos 12 mots".to_string()
+        } else {
+            methods_label(&methods)
+        },
+        Tone::Accent,
+    ));
     rows.push(Row::kv(
         "Chiffrement",
         "XChaCha20-Poly1305 · noms et dates inclus",
@@ -433,25 +467,33 @@ fn seal_dry_run(
     output: &Path,
     recovery: bool,
     key_files: usize,
+    use_vault: bool,
 ) -> Result<(), CliError> {
-    let access = format!(
-        "{}{}{}",
-        if args.no_password && args.password_file.is_none() {
-            ""
-        } else {
-            "mot de passe "
-        },
-        if key_files > 0 {
-            format!("+ {key_files} fichier(s) clé ")
-        } else {
-            String::new()
-        },
-        if recovery {
-            "+ clé de récupération"
-        } else {
-            "(pas de clé de récupération)"
-        }
-    );
+    let access = if use_vault {
+        format!(
+            "votre coffre{}",
+            if recovery { " + vos 12 mots" } else { "" }
+        )
+    } else {
+        format!(
+            "{}{}{}",
+            if args.no_password && args.password_file.is_none() {
+                ""
+            } else {
+                "mot de passe "
+            },
+            if key_files > 0 {
+                format!("+ {key_files} fichier(s) clé ")
+            } else {
+                String::new()
+            },
+            if recovery {
+                "+ clé de récupération"
+            } else {
+                "(pas de clé de récupération)"
+            }
+        )
+    };
     ui.card(
         "Simulation (--dry-run) : rien ne sera écrit",
         Tone::Muted,

@@ -59,6 +59,9 @@ pub enum Error {
     /// Clé texte mal saisie ou mal formée.
     #[error("clé mal formée : {0}")]
     InvalidKeyEncoding(&'static str),
+    /// Phrase de secours mal saisie (mot inconnu, nombre de mots, contrôle).
+    #[error("phrase de secours invalide : {0}")]
+    InvalidPhrase(String),
     /// Le générateur aléatoire du système a échoué.
     #[error("la génération d'aléa du système a échoué")]
     Rng,

@@ -104,6 +104,12 @@ pub fn recovery_init_flow(ui: &Ui, force: bool) -> Result<RecoveryPublicKey, Cli
             "lancez ombra key recovery-init dans un terminal (sans --json ni redirection)",
         ));
     }
+    if crate::vault::exists() {
+        return Err(CliError::with_hint(
+            "votre coffre gère déjà la récupération : vos 12 mots ouvrent tous vos fichiers",
+            "pour retrouver l'accès : ombra vault restore",
+        ));
+    }
     let mut config = Config::load()?;
     if config.recovery_public_key.is_some() {
         if !force {
@@ -266,7 +272,8 @@ fn recover(ui: &Ui, args: &RecoverArgs<'_>) -> Result<(), CliError> {
     let secret = match args.recovery_file {
         Some(p) => secrets::load_recovery_file(p)?,
         None => unlock::prompt_recovery(ui)?,
-    };
+    }
+    .secret;
     // Vérifie la clé avant de demander un nouveau mot de passe.
     let spinner = ui.spinner("Vérification de la clé de récupération…");
     let check = header.unlock(&[Identity::Recovery(&secret)]);
@@ -285,7 +292,7 @@ fn recover(ui: &Ui, args: &RecoverArgs<'_>) -> Result<(), CliError> {
             secrets::ensure_strong(&pw)?;
             pw
         }
-        None => secrets::prompt_new_password(ui)?,
+        None => secrets::prompt_new_password(ui, "ce fichier")?,
     };
     let public = secret.public_key();
     let mut recipients = vec![

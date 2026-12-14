@@ -23,6 +23,8 @@ Il s'applique au format v1 (`docs/FORMAT.md`) et à la version 0.1 de l'outil.
 | **A5. Logiciel malveillant sur votre machine** | lit la mémoire, enregistre le clavier, capture l'écran | **non** |
 | **A6. Accès physique à la machine allumée** | lit la RAM, le swap, le fichier d'hibernation | **non** |
 | **A7. Contrainte** | vous oblige à donner le mot de passe | **non** |
+| **A8. Voleur du coffre** | copie `coffre.ombra` (sauvegarde, synchronisation cloud, disque) et l'attaque hors ligne | **oui** si le coffre est lié à l'appareil : il faut aussi le secret du trousseau de votre session |
+| **A9. Configuration falsifiée** | un programme modifie `config.toml` pour y mettre sa propre clé de récupération | **oui** : en mode coffre, la clé de récupération est lue dans le coffre chiffré et authentifié |
 
 ## 3. Garanties
 
@@ -69,6 +71,9 @@ double, caractères interdits sous Windows, noms réservés (`CON`, `NUL`, `COM1
 | `key recover` | change les méthodes d'accès mais garde la clé de contenu : une **ancienne copie** du fichier s'ouvre encore avec l'ancien mot de passe | si un mot de passe est compromis, déchiffrer puis rechiffrer entièrement |
 | Fichiers piégés coûteux (A4) | les paramètres Argon2 sont bornés (4 Gio, 64 passes) ; au-delà du profil `paranoid`, ombra demande confirmation avant de calculer. Une archive compressée fabriquée par quelqu'un qui connaît la clé peut remplir le disque lors de l'extraction (le dossier temporaire est supprimé en cas d'échec) | n'ouvrir que des fichiers de sources connues, surveiller l'espace disque |
 | Suppression de l'original | `--delete-original` déchiffre et relit toute l'archive, compare le nombre de fichiers, de dossiers et d'octets avec l'original, et refuse si l'original contient des liens ou a changé. Une modification de contenu à taille identique entre la vérification et la suppression reste indétectable | ne pas modifier les fichiers pendant l'opération |
+| Coffre personnel | un fichier chiffré avec le coffre ne s'ouvre qu'avec la clé personnelle (256 bits, dans le coffre) ou les 12 mots. Le coffre est protégé par Argon2id 1 Gio / 4 passes appliqué à HMAC(secret d'appareil, mot de passe). Un logiciel qui tourne dans votre session (A5) peut lire le trousseau et enregistrer le mot de passe : la liaison à l'appareil ne protège pas contre lui | garder la session saine ; en cas de doute, rechiffrer avec de nouveaux 12 mots |
+| 12 mots de secours | qui les lit ouvre tous les fichiers du coffre, sur n'importe quel ordinateur ; ils ne sont jamais enregistrés par ombra | papier uniquement, rangé en lieu sûr |
+| Obscurcissement | ombra ne « cache » rien par obscurcissement : cela n'ajoute aucune sécurité. Le format est public, la sécurité repose uniquement sur les secrets | sans objet |
 | Perte de tous les accès | sans mot de passe, ni clé de récupération, ni fichier clé, les données sont **définitivement perdues** ; il n'existe aucune porte dérobée | créer la clé de récupération et la conserver hors ligne |
 | Canaux auxiliaires | les implémentations RustCrypto sont écrites pour s'exécuter en temps constant, sans garantie formelle sur toutes les plateformes | pertinent surtout pour les machines partagées |
 | Cryptographie post-quantique | X25519 (clé de récupération) n'est pas résistant à un ordinateur quantique ; le chiffrement symétrique (256 bits) l'est raisonnablement | une suite v2 pourra ajouter un échange de clé hybride |

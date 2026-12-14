@@ -8,8 +8,9 @@ use zeroize::Zeroizing;
 
 use crate::cli::UnlockArgs;
 use crate::errors::CliError;
-use crate::secrets::{self, Secret};
+use crate::secrets::{self, RecoveryInput, Secret};
 use crate::ui::Ui;
+use crate::vault;
 
 const MAX_TRIES: u32 = 3;
 
@@ -41,16 +42,27 @@ fn has(header: &Header, kind: SlotKind) -> bool {
     header.slots().iter().any(|s| s.kind() == kind)
 }
 
-/// Saisie masquée d'une clé de récupération, avec nouvelle tentative si elle est mal formée.
-pub fn prompt_recovery(ui: &Ui) -> Result<RecoverySecret, CliError> {
+impl Unlockers {
+    fn add_recovery(&mut self, input: RecoveryInput) {
+        self.recovery.push(input.secret);
+        self.key_files.extend(input.profile);
+    }
+}
+
+/// Saisie masquée de vos 12 mots ou d'une clé de récupération, avec nouvelle tentative.
+pub fn prompt_recovery(ui: &Ui) -> Result<RecoveryInput, CliError> {
     for attempt in 1..=MAX_TRIES {
-        let text = Zeroizing::new(ui.secret("Clé de récupération (OMR1-...)", None)?);
-        match RecoverySecret::from_encoded(&text) {
+        let text =
+            Zeroizing::new(ui.secret("Vos 12 mots (ou clé de récupération OMR1-...)", None)?);
+        match secrets::parse_recovery(&text) {
             Ok(s) => return Ok(s),
             Err(e) if attempt < MAX_TRIES => {
-                ui.warn(&format!("{e}. Réessayez ({attempt}/{MAX_TRIES})."));
+                ui.warn(&format!(
+                    "{}. Réessayez ({attempt}/{MAX_TRIES}).",
+                    e.message
+                ));
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e),
         }
     }
     Err(CliError::interrupted())
@@ -96,9 +108,30 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
         u.passwords.push(secrets::read_secret_file(path)?);
     }
     if let Some(path) = &args.recovery_file {
-        u.recovery.push(secrets::load_recovery_file(path)?);
+        u.add_recovery(secrets::load_recovery_file(path)?);
     } else if args.recovery {
-        u.recovery.push(prompt_recovery(ui)?);
+        u.add_recovery(prompt_recovery(ui)?);
+    }
+
+    // Votre coffre d'abord : les fichiers chiffrés avec lui s'ouvrent avec son seul mot de passe.
+    let vault_usable = ui.interactive() || args.vault_password_file.is_some();
+    if u.is_empty()
+        && !args.no_vault
+        && vault_usable
+        && has(header, SlotKind::KeyFile)
+        && vault::exists()
+    {
+        let profile = vault::unlock(ui, args.vault_password_file.as_deref())?.profile;
+        let spinner = ui.spinner("Vérification de la clé…");
+        let result = header.unlock(&[Identity::KeyFile(&profile)]);
+        spinner.finish_and_clear();
+        match result {
+            Ok(key) => return Ok(key),
+            Err(CoreError::NoMatchingKey) => {
+                ui.warn("Ce fichier n'a pas été chiffré avec votre coffre.");
+            }
+            Err(e) => return Err(e.into()),
+        }
     }
 
     let mut prompted = false;
@@ -115,7 +148,7 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
             prompted = true;
         } else if has(header, SlotKind::Recovery) {
             ui.info("Ce fichier n'a pas de mot de passe : il s'ouvre avec la clé de récupération ou un fichier clé.");
-            u.recovery.push(prompt_recovery(ui)?);
+            u.add_recovery(prompt_recovery(ui)?);
         } else {
             return Err(CliError::usage(
                 "ce fichier ne s'ouvre qu'avec un fichier clé",

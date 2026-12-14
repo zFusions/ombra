@@ -57,10 +57,28 @@ et comparez la somme : `sha256sum -c SHA256SUMS.txt`.
 
 ## Premiers pas
 
+Lancez simplement `ombra`. Au premier lancement, un assistant crée votre **coffre personnel** :
+
+1. **12 mots de secours** à écrire sur papier. Ils récupèrent tout : mot de passe oublié,
+   ordinateur perdu ou remplacé. Ils ne sont jamais enregistrés.
+2. Une **vérification** de votre copie (quelques mots demandés).
+3. Un **mot de passe**, le seul à retenir ensuite. Il protège le coffre sur cet ordinateur.
+
+Le coffre est **lié à votre appareil** : son secret est gardé par le trousseau du système
+(Gestionnaire d'identification Windows, Trousseau macOS, Secret Service sous Linux). Une copie de
+`coffre.ombra` emportée ailleurs ne peut pas être attaquée, même avec votre mot de passe. Vos
+fichiers chiffrés n'ont pas de mot de passe propre : seuls votre coffre ou vos 12 mots les ouvrent.
+
+Ensuite, chiffrer et déchiffrer ne demandent que ce mot de passe :
+
 ```sh
-ombra key recovery-init        # une seule fois : créez et notez votre clé de récupération
-ombra seal Documents           # crée Documents.ombra
+ombra setup                    # l'assistant, si vous l'avez reporté
+ombra seal Documents           # crée Documents.ombra, protégé par votre coffre
+ombra seal photo.jpg --no-vault  # mot de passe dédié, pour envoyer le fichier à quelqu'un
+ombra vault password           # change le mot de passe du coffre
+ombra vault restore            # mot de passe oublié ou nouvel ordinateur : vos 12 mots
 ombra open Documents.ombra     # restaure Documents/ après vérification complète
+ombra open Documents.ombra --recovery  # ouvre avec vos 12 mots
 ombra info Documents.ombra     # métadonnées publiques, sans aucun secret
 ombra verify Documents.ombra   # vérifie l'intégrité sans rien écrire
 ombra doctor                   # vérifie votre environnement

@@ -1,15 +1,19 @@
 //! Mode guidé : `ombra` sans argument.
+//!
+//! Premier lancement : l'assistant crée le coffre. Ensuite, un menu court : chiffrer,
+//! déchiffrer, et le reste regroupé dans « Plus d'options ».
 
 use std::path::{Path, PathBuf};
 
-use crate::cli::{InfoArgs, OpenArgs, SealArgs, VerifyArgs};
+use crate::cli::{InfoArgs, KeyCommand, OpenArgs, SealArgs, UnlockArgs, VaultCommand, VerifyArgs};
 use crate::commands;
-use crate::config::Config;
 use crate::doctor;
 use crate::errors::CliError;
 use crate::keycmd;
 use crate::render::Tone;
+use crate::setup;
 use crate::ui::Ui;
+use crate::vault;
 
 fn ask_existing_path(ui: &Ui, prompt: &str) -> Result<PathBuf, CliError> {
     loop {
@@ -37,173 +41,253 @@ fn report(ui: &Ui, result: Result<(), CliError>) {
     eprintln!();
 }
 
-/// Une entrée du menu : icône, action, précision.
-struct Item {
-    icon: &'static str,
-    label: &'static str,
-    hint: &'static str,
+/// Ce que l'utilisateur peut faire.
+#[derive(Clone, Copy)]
+enum Action {
+    CreateVault,
+    Seal,
+    Open,
+    More,
+    Quit,
+    Verify,
+    Info,
+    ChangePassword,
+    Restore,
+    Doctor,
+    Passphrase,
+    KeyFile,
+    Back,
 }
 
-fn menu_lines(items: &[Item], fancy: bool) -> Vec<String> {
-    let width = items
-        .iter()
-        .map(|i| i.label.chars().count())
-        .max()
-        .unwrap_or(0);
+/// Une entrée de menu : action, icône, libellé, précision.
+struct Item(Action, &'static str, &'static str, &'static str);
+
+fn lines(items: &[Item], emoji: bool) -> Vec<String> {
+    let width = items.iter().map(|i| i.2.chars().count()).max().unwrap_or(0);
     items
         .iter()
-        .map(|i| {
-            let pad = " ".repeat(width - i.label.chars().count());
-            if fancy {
-                format!("{}  {}{pad}   {}", i.icon, i.label, i.hint)
+        .map(|Item(_, icon, label, hint)| {
+            let pad = " ".repeat(width - label.chars().count());
+            if emoji {
+                format!("{icon}  {label}{pad}   {hint}")
             } else {
-                format!("{}{pad}   {}", i.label, i.hint)
+                format!("{label}{pad}   {hint}")
             }
         })
         .collect()
 }
 
-pub fn run(ui: &Ui) -> Result<(), CliError> {
-    let mut first = true;
-    loop {
-        let has_recovery = Config::load()
-            .ok()
-            .and_then(|c| c.recovery_public_key)
-            .is_some();
-        if first {
-            let status = if has_recovery {
-                (Tone::Success, "Clé de récupération configurée".to_string())
-            } else {
-                (
-                    Tone::Warn,
-                    "Aucune clé de récupération : créez-la avant de chiffrer (recommandé)"
-                        .to_string(),
-                )
-            };
-            ui.banner(&[status]);
-            first = false;
-        }
-        let recovery_item = if has_recovery {
-            Item {
-                icon: "🔑",
-                label: "Ma clé de secours",
-                hint: "afficher la clé publique de récupération",
-            }
-        } else {
-            Item {
-                icon: "🔑",
-                label: "Clé de secours",
-                hint: "créer ma clé de récupération (recommandé)",
-            }
-        };
-        let items = [
-            Item {
-                icon: "🔒",
-                label: "Chiffrer",
-                hint: "un fichier ou un dossier",
-            },
-            Item {
-                icon: "🔓",
-                label: "Déchiffrer",
-                hint: "un fichier .ombra",
-            },
-            Item {
-                icon: "🔍",
-                label: "Vérifier",
-                hint: "qu'un fichier .ombra est intact",
-            },
-            Item {
-                icon: "📄",
-                label: "Informations",
-                hint: "ce que révèle un fichier .ombra",
-            },
-            recovery_item,
-            Item {
-                icon: "🎲",
-                label: "Phrase de passe",
-                hint: "en générer une, solide et mémorisable",
-            },
-            Item {
-                icon: "💾",
-                label: "Fichier clé",
-                hint: "en créer un (usage avancé)",
-            },
-            Item {
-                icon: "🩺",
-                label: "Diagnostic",
-                hint: "vérifier mon environnement",
-            },
-            Item {
-                icon: "👋",
-                label: "Quitter",
-                hint: "",
-            },
-        ];
-        let lines = menu_lines(&items, ui.emoji());
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let Some(choice) = ui.select(
-            "Que voulez-vous faire ?  (↑↓ puis Entrée · Échap pour quitter)",
-            &refs,
+fn choose(ui: &Ui, prompt: &str, items: &[Item]) -> Result<Action, CliError> {
+    let text = lines(items, ui.emoji());
+    let refs: Vec<&str> = text.iter().map(String::as_str).collect();
+    let picked = ui.select(prompt, &refs, 0)?;
+    eprintln!();
+    Ok(picked
+        .and_then(|i| items.get(i))
+        .map_or(Action::Quit, |i| i.0))
+}
+
+fn main_menu(has_vault: bool) -> Vec<Item> {
+    let mut items = Vec::new();
+    if !has_vault {
+        items.push(Item(
+            Action::CreateVault,
+            "✨",
+            "Créer mon coffre",
+            "2 minutes, à faire une seule fois (recommandé)",
+        ));
+    }
+    items.extend([
+        Item(Action::Seal, "🔒", "Chiffrer", "un fichier ou un dossier"),
+        Item(Action::Open, "🔓", "Déchiffrer", "un fichier .ombra"),
+        Item(
+            Action::More,
+            "🧰",
+            "Plus d'options",
+            "vérifier, mot de passe, secours, outils",
+        ),
+        Item(Action::Quit, "👋", "Quitter", ""),
+    ]);
+    items
+}
+
+fn more_menu(has_vault: bool) -> Vec<Item> {
+    let mut items = vec![
+        Item(
+            Action::Verify,
+            "🔍",
+            "Vérifier",
+            "qu'un fichier .ombra est intact",
+        ),
+        Item(
+            Action::Info,
+            "📄",
+            "Informations",
+            "ce que révèle un fichier .ombra",
+        ),
+    ];
+    if has_vault {
+        items.extend([
+            Item(
+                Action::ChangePassword,
+                "🔑",
+                "Changer mon mot de passe",
+                "celui du coffre",
+            ),
+            Item(
+                Action::Restore,
+                "🆘",
+                "Mot de passe oublié",
+                "retrouver l'accès avec mes 12 mots",
+            ),
+        ]);
+    } else {
+        items.push(Item(
+            Action::Restore,
+            "🆘",
+            "J'ai déjà mes 12 mots",
+            "restaurer mon coffre sur cet ordinateur",
+        ));
+    }
+    items.extend([
+        Item(
+            Action::Doctor,
+            "🩺",
+            "Diagnostic",
+            "vérifier mon environnement",
+        ),
+        Item(
+            Action::Passphrase,
+            "🎲",
+            "Phrase de passe",
+            "en générer une, solide et mémorisable",
+        ),
+        Item(
+            Action::KeyFile,
+            "💾",
+            "Fichier clé",
+            "en créer un (usage avancé)",
+        ),
+        Item(Action::Back, "🔙", "Retour", ""),
+    ]);
+    items
+}
+
+fn seal(ui: &Ui, has_vault: bool) -> Result<(), CliError> {
+    ui.detail("Exemple : C:\\Users\\vous\\Documents\\Contrats  ou  ~/Documents/photo.jpg");
+    let path = ask_existing_path(ui, "Fichier ou dossier à chiffrer")?;
+    let mut args = SealArgs::new(path);
+    if has_vault {
+        let how = ui.select(
+            "Comment le protéger ?",
+            &[
+                "Avec mon coffre (recommandé : rien de plus à retenir)",
+                "Avec un mot de passe dédié (pour l'envoyer à quelqu'un)",
+            ],
             0,
-        )?
-        else {
+        )?;
+        let Some(how) = how else {
             return Ok(());
         };
-        eprintln!();
-        match choice {
-            0 => {
-                ui.detail(
-                    "Exemple : C:\\Users\\vous\\Documents\\Contrats  ou  ~/Documents/photo.jpg",
-                );
-                let path = ask_existing_path(ui, "Fichier ou dossier à chiffrer")?;
-                report(ui, commands::seal(ui, &SealArgs::new(path)));
-            }
-            1 => {
-                let file = ask_existing_path(ui, "Fichier .ombra à déchiffrer")?;
-                let dest = ui.input("Dossier de destination", Some("."))?;
-                let args = OpenArgs::new(file, Some(PathBuf::from(dest.trim())));
-                report(ui, commands::open(ui, &args));
-            }
-            2 => {
-                let file = ask_existing_path(ui, "Fichier .ombra à vérifier")?;
-                let args = VerifyArgs {
+        args.no_vault = how == 1;
+    }
+    commands::seal(ui, &args)
+}
+
+fn open(ui: &Ui) -> Result<(), CliError> {
+    let file = ask_existing_path(ui, "Fichier .ombra à déchiffrer")?;
+    let dest = ui.input("Dossier de destination", Some("."))?;
+    commands::open(ui, &OpenArgs::new(file, Some(PathBuf::from(dest.trim()))))
+}
+
+fn run_action(ui: &Ui, action: Action, has_vault: bool) -> Result<(), CliError> {
+    match action {
+        Action::CreateVault => setup::welcome(ui),
+        Action::Seal => seal(ui, has_vault),
+        Action::Open => open(ui),
+        Action::Verify => {
+            let file = ask_existing_path(ui, "Fichier .ombra à vérifier")?;
+            commands::verify(
+                ui,
+                &VerifyArgs {
                     file,
                     quick: false,
-                    unlock: crate::cli::UnlockArgs::default(),
-                };
-                report(ui, commands::verify(ui, &args));
-            }
-            3 => {
-                let file = ask_existing_path(ui, "Fichier .ombra")?;
-                report(ui, commands::info(ui, &InfoArgs { file }));
-            }
-            4 => {
-                let cmd = if has_recovery {
-                    crate::cli::KeyCommand::RecoveryShow
-                } else {
-                    crate::cli::KeyCommand::RecoveryInit { force: false }
-                };
-                report(ui, keycmd::run(ui, &cmd));
-            }
-            5 => report(
-                ui,
-                keycmd::run(
-                    ui,
-                    &crate::cli::KeyCommand::Passphrase {
-                        words: 7,
-                        output: None,
-                    },
-                ),
-            ),
-            6 => {
-                let out = ui.input("Nom du fichier clé à créer", Some("ombra.key"))?;
-                let cmd = crate::cli::KeyCommand::New {
-                    output: Path::new(out.trim()).to_path_buf(),
-                };
-                report(ui, keycmd::run(ui, &cmd));
-            }
-            7 => report(ui, doctor::run(ui)),
-            _ => return Ok(()),
+                    unlock: UnlockArgs::default(),
+                },
+            )
         }
+        Action::Info => {
+            let file = ask_existing_path(ui, "Fichier .ombra")?;
+            commands::info(ui, &InfoArgs { file })
+        }
+        Action::ChangePassword => setup::vault(
+            ui,
+            &VaultCommand::Password {
+                vault_password_file: None,
+                password_file: None,
+            },
+        ),
+        Action::Restore => setup::vault(
+            ui,
+            &VaultCommand::Restore {
+                phrase_file: None,
+                password_file: None,
+                no_device_binding: false,
+            },
+        ),
+        Action::Doctor => doctor::run(ui),
+        Action::Passphrase => keycmd::run(
+            ui,
+            &KeyCommand::Passphrase {
+                words: 7,
+                output: None,
+            },
+        ),
+        Action::KeyFile => {
+            let out = ui.input("Nom du fichier clé à créer", Some("ombra.key"))?;
+            keycmd::run(
+                ui,
+                &KeyCommand::New {
+                    output: Path::new(out.trim()).to_path_buf(),
+                },
+            )
+        }
+        Action::More | Action::Quit | Action::Back => Ok(()),
+    }
+}
+
+pub fn run(ui: &Ui) -> Result<(), CliError> {
+    let mut has_vault = vault::exists();
+    let status = if has_vault {
+        (
+            Tone::Success,
+            "Coffre prêt : seul votre mot de passe vous sera demandé".to_string(),
+        )
+    } else {
+        (
+            Tone::Accent,
+            "Premier lancement : créons votre coffre".to_string(),
+        )
+    };
+    ui.banner(&[status]);
+    if !has_vault {
+        report(ui, setup::welcome(ui));
+    }
+    loop {
+        has_vault = vault::exists();
+        let action = choose(
+            ui,
+            "Que voulez-vous faire ?  (↑↓ puis Entrée · Échap pour quitter)",
+            &main_menu(has_vault),
+        )?;
+        let action = match action {
+            Action::Quit => return Ok(()),
+            Action::More => match choose(ui, "Plus d'options", &more_menu(has_vault))? {
+                Action::Back | Action::Quit => continue,
+                other => other,
+            },
+            other => other,
+        };
+        report(ui, run_action(ui, action, has_vault));
     }
 }

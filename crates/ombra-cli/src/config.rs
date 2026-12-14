@@ -14,6 +14,12 @@ pub struct Config {
     /// Clé publique de récupération (`OMP1-...`). Jamais de secret ici.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_public_key: Option<String>,
+    /// Empreinte publique du coffre (nomme son secret dans le trousseau). Jamais de secret ici.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_fingerprint: Option<String>,
+    /// Le coffre est-il lié à cet appareil (secret dans le trousseau du système) ?
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_device_bound: Option<bool>,
 }
 
 /// Emplacement du fichier de configuration (`OMBRA_CONFIG_DIR` pour le remplacer).

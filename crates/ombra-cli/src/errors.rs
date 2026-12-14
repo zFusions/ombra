@@ -145,6 +145,11 @@ impl CliError {
                     "relisez la clé caractère par caractère ; les tirets et espaces sont facultatifs",
                 ),
             ),
+            CoreError::InvalidPhrase(_) => (
+                "bad_phrase",
+                exit::USAGE,
+                Some("relisez votre feuille : 12 mots, dans l'ordre, séparés par des espaces"),
+            ),
             CoreError::Io(e) => return Self::io("lecture/écriture", e),
             _ => ("error", exit::GENERIC, None),
         };

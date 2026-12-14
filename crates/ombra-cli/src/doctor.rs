@@ -42,7 +42,23 @@ pub fn run(ui: &Ui) -> Result<(), CliError> {
         },
     });
 
+    let has_vault = crate::vault::exists();
+    checks.push(Check {
+        name: "Coffre personnel",
+        level: if has_vault { Level::Ok } else { Level::Warn },
+        detail: if has_vault {
+            "configuré : vos 12 mots en sont le secours".into()
+        } else {
+            "absent : créez-le avec ombra setup".into()
+        },
+    });
+
     checks.push(match Config::load().and_then(|c| c.recovery_key()) {
+        Ok(Some(_)) if has_vault => Check {
+            name: "Récupération",
+            level: Level::Ok,
+            detail: "assurée par vos 12 mots".into(),
+        },
         Ok(Some(_)) => Check {
             name: "Clé de récupération",
             level: Level::Ok,
@@ -56,7 +72,7 @@ pub fn run(ui: &Ui) -> Result<(), CliError> {
         Ok(None) => Check {
             name: "Clé de récupération",
             level: Level::Warn,
-            detail: "non configurée : ombra key recovery-init".into(),
+            detail: "non configurée : créez votre coffre (ombra setup)".into(),
         },
         Err(e) => Check {
             name: "Clé de récupération",

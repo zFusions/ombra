@@ -4,7 +4,7 @@ use std::path::Path;
 
 use console::style;
 use diceware_wordlists::Wordlist;
-use ombra_core::{KeyFile, RecoverySecret};
+use ombra_core::{KeyFile, RecoveryPhrase, RecoverySecret};
 use zeroize::Zeroizing;
 
 use crate::errors::CliError;
@@ -39,14 +39,47 @@ pub fn load_key_file(path: &Path) -> Result<KeyFile, CliError> {
     KeyFile::from_file_contents(&text).map_err(CliError::core)
 }
 
-pub fn load_recovery_file(path: &Path) -> Result<RecoverySecret, CliError> {
+/// Moyen de récupération : clé `OMR1-...` ou 12 mots de secours.
+/// Les 12 mots donnent en plus la clé personnelle du coffre.
+pub struct RecoveryInput {
+    pub secret: RecoverySecret,
+    pub profile: Option<KeyFile>,
+}
+
+/// Reconnaît une clé de récupération ou une phrase de 12 mots.
+pub fn parse_recovery(text: &str) -> Result<RecoveryInput, CliError> {
+    let t = text.trim().trim_start_matches('\u{feff}');
+    if t.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("OMR1")) {
+        return Ok(RecoveryInput {
+            secret: RecoverySecret::from_encoded(t)?,
+            profile: None,
+        });
+    }
+    let phrase = RecoveryPhrase::from_text(t)?;
+    Ok(RecoveryInput {
+        secret: phrase.recovery_secret()?,
+        profile: Some(phrase.profile_key()?),
+    })
+}
+
+/// Lit une clé de récupération ou 12 mots (lignes `#` ignorées).
+pub fn load_recovery_file(path: &Path) -> Result<RecoveryInput, CliError> {
+    let text = read_secret_file_whole(path)?;
+    let kept = Zeroizing::new(
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    parse_recovery(&kept)
+}
+
+/// Lit un fichier secret en entier (64 Kio au plus, UTF-8, BOM retiré).
+pub fn read_secret_file_whole(path: &Path) -> Result<Secret, CliError> {
     let text = read_whole(path)?;
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('#'))
-        .unwrap_or("");
-    RecoverySecret::from_encoded(line).map_err(CliError::core)
+    Ok(Zeroizing::new(
+        text.trim_start_matches('\u{feff}').to_string(),
+    ))
 }
 
 /// Taille maximale d'un fichier secret : un secret ombra tient en quelques centaines d'octets.
@@ -147,10 +180,10 @@ pub fn generate_passphrase(words: u8) -> Result<Secret, CliError> {
 }
 
 /// Saisie guidée d'un nouveau mot de passe : phrase générée (recommandé) ou choix personnel.
-pub fn prompt_new_password(ui: &Ui) -> Result<Secret, CliError> {
+pub fn prompt_new_password(ui: &Ui, what: &str) -> Result<Secret, CliError> {
     let choice = ui
         .select(
-            "Comment voulez-vous protéger ce fichier ?",
+            &format!("Comment voulez-vous protéger {what} ?"),
             &[
                 "Générer une phrase de passe facile à retenir (recommandé)",
                 "Choisir mon propre mot de passe",

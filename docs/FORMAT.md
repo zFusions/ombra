@@ -158,3 +158,35 @@ emplacement temporaire et ne le rendre visible qu'en cas de succès total.
 - Toute modification incompatible incrémente `version`. Un lecteur v1 rejette les autres versions.
 - Un nouvel algorithme reçoit un nouvel identifiant de `suite`.
 - Un futur lecteur v2 devra continuer à lire la v1 (compatibilité ascendante).
+
+## Coffre personnel et 12 mots de secours
+
+Le coffre n'introduit aucune primitive nouvelle : il réutilise le format v1.
+
+- **Phrase** : 11 mots tirés uniformément (CSPRNG du système, tirage par rejet) dans la liste
+  longue de l'EFF (7776 mots), soit ≈ 142 bits, plus un 12e mot de contrôle :
+  `SHA-256("ombra/v1/phrase-checksum" ‖ indices des 11 mots en u16 BE)`, 3 premiers octets
+  pris modulo 7776. Une faute de frappe ou une inversion est refusée au lieu de produire
+  d'autres clés.
+- **Dérivation** : `IKM` = les 12 indices en u16 big-endian (24 octets),
+  `HKDF-SHA256(sel = "ombra/v1/phrase")`, puis :
+  - `info = "ombra/v1/profile-key"` donne la clé personnelle (32 octets), utilisée comme
+    emplacement « fichier clé » de chaque fichier chiffré avec le coffre ;
+  - `info = "ombra/v1/recovery-secret"` donne le secret X25519 de récupération ; sa clé publique
+    est enregistrée dans `config.toml`.
+  L'entropie étant élevée, aucune dérivation lente n'est nécessaire.
+- **Fichier `coffre.ombra`** (à côté de `config.toml`) : un fichier ombra v1 ordinaire dont le
+  contenu est la clé personnelle (`OMK1-...`) **et** la clé publique de récupération (`OMP1-...`),
+  donc authentifiée : en mode coffre, ombra ne lit jamais la clé de récupération dans
+  `config.toml`. Un seul emplacement mot de passe, Argon2id **1 Gio, 4 passes**.
+  Les 12 mots ne sont jamais écrits sur le disque.
+- **Liaison à l'appareil** (par défaut) : un secret aléatoire de 256 bits est confié au trousseau
+  du système (Gestionnaire d'identification Windows / DPAPI, Trousseau macOS, Secret Service),
+  sous le nom `coffre-<empreinte>`, l'empreinte étant les 16 premiers octets de
+  `SHA-256("ombra/v1/vault-id" ‖ OMP1-...)`. Le secret passé à Argon2id est
+  `HMAC-SHA256(secret d'appareil, "ombra/v1/vault-password" ‖ mot de passe)`. Si le trousseau
+  est indisponible, ombra refuse, sauf choix explicite (`--no-device-binding` ou confirmation).
+- **Conséquences** : un fichier `.ombra` volé seul est protégé par 256 bits aléatoires. Une
+  copie de `coffre.ombra` emportée sur une autre machine est inattaquable sans le secret
+  d'appareil, même avec un mot de passe faible. Changer le mot de passe ne réécrit que
+  `coffre.ombra`. Les 12 mots reconstruisent tout sur n'importe quel ordinateur.

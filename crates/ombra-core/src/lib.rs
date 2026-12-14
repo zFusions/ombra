@@ -24,6 +24,7 @@ mod error;
 mod header;
 mod kdf;
 mod keys;
+mod phrase;
 mod rand;
 mod seal;
 mod stream;
@@ -35,5 +36,6 @@ pub use header::{
 };
 pub use kdf::Argon2Params;
 pub use keys::{KeyFile, RecoveryPublicKey, RecoverySecret};
+pub use phrase::{PHRASE_WORDS, RecoveryPhrase};
 pub use seal::{FileKey, Identity, Recipient, SealOptions, SealSummary, open, rekey, seal};
 pub use stream::{FOOTER_LEN, StructureReport, TAG_LEN};

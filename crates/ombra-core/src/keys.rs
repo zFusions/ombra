@@ -46,6 +46,10 @@ impl RecoverySecret {
         Ok(Self(StaticSecret::from(*bytes)))
     }
 
+    pub(crate) fn from_static(secret: StaticSecret) -> Self {
+        Self(secret)
+    }
+
     pub(crate) fn inner(&self) -> &StaticSecret {
         &self.0
     }
@@ -138,6 +142,10 @@ impl KeyFile {
         }
         let line = found.ok_or(Error::InvalidKeyEncoding("fichier clé vide"))?;
         Self::from_encoded(line)
+    }
+
+    pub(crate) fn from_secret(bytes: Zeroizing<[u8; 32]>) -> Self {
+        Self(bytes)
     }
 
     pub(crate) fn bytes(&self) -> &[u8; 32] {

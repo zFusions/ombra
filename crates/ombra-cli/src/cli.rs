@@ -22,9 +22,12 @@ Utilisation : {usage}
 {all-args}{after-help}";
 
 const EXAMPLES_MAIN: &str = "\
-Exemples :
-  ombra                        mode guidé, pas à pas
-  ombra seal Documents         chiffre le dossier Documents en Documents.ombra
+Pour commencer :
+  ombra                        mode guidé (crée votre coffre au premier lancement)
+  ombra setup                  crée votre coffre : 12 mots de secours + un mot de passe
+
+Ensuite :
+  ombra seal Documents         chiffre le dossier Documents avec votre coffre
   ombra open Documents.ombra   déchiffre et vérifie l'intégrité
   ombra info Documents.ombra   métadonnées publiques (aucun secret)
   ombra help seal              aide détaillée d'une commande";
@@ -54,6 +57,15 @@ Exemples :
 
 --quick détecte une corruption accidentelle (disque, transfert) mais PAS une
 modification volontaire : seule la vérification complète le garantit.";
+
+const EXAMPLES_VAULT: &str = "\
+Exemples :
+  ombra vault status     état du coffre sur cet ordinateur
+  ombra vault password   change le mot de passe du coffre
+  ombra vault restore    mot de passe oublié ou nouvel ordinateur : vos 12 mots suffisent
+
+Les 12 mots ne sont jamais enregistrés : seule la clé qu'ils produisent est gardée,
+chiffrée par votre mot de passe.";
 
 const EXAMPLES_KEY: &str = "\
 Exemples :
@@ -111,6 +123,11 @@ pub enum Command {
     /// Vérifie l'intégrité d'un fichier .ombra sans rien écrire sur le disque.
     #[command(after_help = EXAMPLES_VERIFY)]
     Verify(VerifyArgs),
+    /// Crée votre coffre personnel (première utilisation) : 12 mots de secours et un mot de passe.
+    Setup,
+    /// Gère votre coffre : état, mot de passe, restauration avec les 12 mots.
+    #[command(subcommand, after_help = EXAMPLES_VAULT)]
+    Vault(VaultCommand),
     /// Gère les clés : récupération, fichier clé, phrase de passe.
     #[command(subcommand, after_help = EXAMPLES_KEY)]
     Key(KeyCommand),
@@ -166,9 +183,15 @@ pub struct UnlockArgs {
     /// Utilise la clé de récupération (saisie masquée).
     #[arg(long)]
     pub recovery: bool,
-    /// Lit la clé de récupération dans ce fichier.
+    /// Lit vos 12 mots (ou la clé de récupération) dans ce fichier.
     #[arg(long, value_name = "FICHIER")]
     pub recovery_file: Option<PathBuf>,
+    /// Lit le mot de passe du coffre dans ce fichier (scripts).
+    #[arg(long, value_name = "FICHIER")]
+    pub vault_password_file: Option<PathBuf>,
+    /// N'essaie pas d'ouvrir le fichier avec votre coffre.
+    #[arg(long)]
+    pub no_vault: bool,
 }
 
 /// Arguments de `seal`.
@@ -189,6 +212,12 @@ pub struct SealArgs {
     /// N'ajoute pas d'accès par mot de passe (un fichier clé est alors requis).
     #[arg(long)]
     pub no_password: bool,
+    /// Lit le mot de passe du coffre dans ce fichier (scripts).
+    #[arg(long, value_name = "FICHIER")]
+    pub vault_password_file: Option<PathBuf>,
+    /// Protège ce fichier par un mot de passe dédié plutôt que par votre coffre (pour le partager).
+    #[arg(long)]
+    pub no_vault: bool,
     /// N'ajoute pas l'accès par clé de récupération.
     #[arg(long)]
     pub no_recovery: bool,
@@ -221,6 +250,8 @@ impl SealArgs {
             key_files: Vec::new(),
             password_file: None,
             no_password: false,
+            vault_password_file: None,
+            no_vault: false,
             no_recovery: false,
             kdf: KdfProfile::Default,
             compress: false,
@@ -282,6 +313,34 @@ pub struct VerifyArgs {
     pub quick: bool,
     #[command(flatten)]
     pub unlock: UnlockArgs,
+}
+
+/// Sous-commandes de `vault`.
+#[derive(Debug, Subcommand)]
+pub enum VaultCommand {
+    /// Affiche l'état du coffre sur cet ordinateur.
+    Status,
+    /// Change le mot de passe du coffre (vos fichiers ne changent pas).
+    Password {
+        /// Lit le mot de passe actuel dans ce fichier.
+        #[arg(long, value_name = "FICHIER")]
+        vault_password_file: Option<PathBuf>,
+        /// Lit le nouveau mot de passe dans ce fichier.
+        #[arg(long, value_name = "FICHIER")]
+        password_file: Option<PathBuf>,
+    },
+    /// Restaure le coffre avec vos 12 mots (mot de passe oublié, nouvel ordinateur).
+    Restore {
+        /// Lit les 12 mots dans ce fichier.
+        #[arg(long, value_name = "FICHIER")]
+        phrase_file: Option<PathBuf>,
+        /// Lit le nouveau mot de passe dans ce fichier.
+        #[arg(long, value_name = "FICHIER")]
+        password_file: Option<PathBuf>,
+        /// Ne lie pas le coffre à cet appareil (déconseillé : mot de passe seul).
+        #[arg(long)]
+        no_device_binding: bool,
+    },
 }
 
 /// Sous-commandes de `key`.

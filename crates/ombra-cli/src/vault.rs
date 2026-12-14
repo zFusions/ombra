@@ -1,0 +1,362 @@
+//! Coffre personnel.
+//!
+//! Les 12 mots de secours sont la racine de tout : ils donnent la clé personnelle (qui ouvre
+//! les fichiers chiffrés avec le coffre) et la clé de récupération. Sur l'ordinateur, seul
+//! `coffre.ombra` est conservé : un fichier ombra standard (XChaCha20-Poly1305, authentifié)
+//! qui contient la clé personnelle ET la clé publique de récupération. Celle-ci n'est donc plus
+//! lue dans `config.toml`, qu'un programme malveillant pourrait modifier pour s'ajouter un accès.
+//!
+//! Protection du coffre : Argon2id 1 Gio / 4 passes sur HMAC(secret d'appareil, mot de passe).
+//! Le secret d'appareil vit dans le trousseau du système (voir `device`). Les 12 mots ne sont
+//! jamais enregistrés.
+
+use std::fs::File;
+use std::io::{BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+
+use ombra_core::{
+    Argon2Params, Error as CoreError, Identity, KeyFile, Recipient, RecoveryPhrase,
+    RecoveryPublicKey, SealOptions,
+};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+use crate::config::{self, Config};
+use crate::device;
+use crate::errors::{CliError, exit};
+use crate::fsops::AtomicFile;
+use crate::secrets::{self, Secret};
+use crate::ui::Ui;
+
+const FILE_NAME: &str = "coffre.ombra";
+const MAX_TRIES: u32 = 3;
+/// Un coffre fait quelques centaines d'octets : au-delà, ce n'est pas un coffre ombra.
+const MAX_VAULT_SIZE: u64 = 64 * 1024;
+const HEADER_LINE: &str = "# Coffre ombra v1. SECRET.";
+/// Profil le plus fort d'ombra : 1 Gio, 4 passes.
+pub const VAULT_KDF: Argon2Params = Argon2Params::PARANOID;
+
+/// Contenu déchiffré du coffre.
+pub struct Opened {
+    /// Clé personnelle : ouvre les fichiers chiffrés avec le coffre.
+    pub profile: KeyFile,
+    /// Clé publique de récupération (dérivée des 12 mots), authentifiée par le coffre.
+    pub recovery: RecoveryPublicKey,
+}
+
+/// Protection du coffre sur cet ordinateur.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    /// Mot de passe + secret d'appareil dans le trousseau du système.
+    Device,
+    /// Mot de passe seul (trousseau indisponible, choix explicite).
+    PasswordOnly,
+}
+
+/// Emplacement du coffre, à côté de la configuration.
+pub fn path() -> Result<PathBuf, CliError> {
+    Ok(config::path()?.with_file_name(FILE_NAME))
+}
+
+/// Un coffre est-il configuré sur cet ordinateur ?
+pub fn exists() -> bool {
+    path().is_ok_and(|p| p.is_file())
+}
+
+/// Empreinte publique d'un coffre (16 octets en hexadécimal), dérivée de sa clé de récupération.
+fn fingerprint(recovery: &RecoveryPublicKey) -> String {
+    let mut h = Sha256::new();
+    h.update(b"ombra/v1/vault-id");
+    h.update(recovery.to_encoded().as_bytes());
+    let mut out = String::with_capacity(32);
+    for b in h.finalize().iter().take(16) {
+        for nibble in [b >> 4, b & 0x0f] {
+            out.extend(char::from_digit(u32::from(nibble), 16));
+        }
+    }
+    out
+}
+
+/// Liaison enregistrée pour le coffre actuel.
+pub fn binding() -> Result<Binding, CliError> {
+    Ok(if Config::load()?.vault_device_bound == Some(true) {
+        Binding::Device
+    } else {
+        Binding::PasswordOnly
+    })
+}
+
+/// Secret donné à Argon2id pour le coffre actuel.
+fn kdf_input(password: &[u8]) -> Result<Zeroizing<Vec<u8>>, CliError> {
+    let config = Config::load()?;
+    if config.vault_device_bound == Some(true) {
+        let fp = config.vault_fingerprint.ok_or_else(|| {
+            CliError::with_hint(
+                "configuration du coffre incomplète (empreinte absente)",
+                "retrouvez l'accès avec vos 12 mots : ombra vault restore",
+            )
+        })?;
+        let secret = device::load(&fp)?;
+        device::combine(&secret, password)
+    } else {
+        Ok(Zeroizing::new(password.to_vec()))
+    }
+}
+
+fn contents(opened: &Opened) -> Zeroizing<String> {
+    let mut s = Zeroizing::new(String::with_capacity(256));
+    s.push_str(HEADER_LINE);
+    s.push('\n');
+    s.push_str(&opened.profile.to_encoded());
+    s.push('\n');
+    s.push_str(&opened.recovery.to_encoded());
+    s.push('\n');
+    s
+}
+
+fn invalid() -> CliError {
+    CliError::with_hint(
+        "contenu du coffre invalide",
+        "retrouvez l'accès avec vos 12 mots : ombra vault restore",
+    )
+}
+
+fn parse(text: &str) -> Result<Opened, CliError> {
+    let mut profile = None;
+    let mut recovery = None;
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("OMK1") && profile.is_none() {
+            profile = Some(KeyFile::from_encoded(line).map_err(|_| invalid())?);
+        } else if line.starts_with("OMP1") && recovery.is_none() {
+            recovery = Some(RecoveryPublicKey::from_encoded(line).map_err(|_| invalid())?);
+        } else {
+            return Err(invalid());
+        }
+    }
+    match (profile, recovery) {
+        (Some(profile), Some(recovery)) => Ok(Opened { profile, recovery }),
+        _ => Err(invalid()),
+    }
+}
+
+/// Écrit (ou remplace) le coffre, de façon atomique.
+fn write(opened: &Opened, kdf_secret: &[u8]) -> Result<PathBuf, CliError> {
+    let p = path()?;
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| CliError::io(&format!("création de {}", dir.display()), &e))?;
+    }
+    let text = contents(opened);
+    let file = AtomicFile::create(&p)?;
+    {
+        let mut w = file.writer();
+        ombra_core::seal(
+            SealOptions::default(),
+            &[Recipient::Password {
+                password: kdf_secret,
+                params: VAULT_KDF,
+            }],
+            &mut text.as_bytes(),
+            &mut w,
+            &mut |_| {},
+        )?;
+        w.flush()
+            .map_err(|e| CliError::io("écriture du coffre", &e))?;
+    }
+    file.commit(true)?;
+    Ok(p)
+}
+
+/// Déchiffre le coffre. Erreur `wrong_key` si le mot de passe est faux.
+fn read(kdf_secret: &[u8]) -> Result<Opened, CliError> {
+    let p = path()?;
+    let f =
+        File::open(&p).map_err(|e| CliError::io(&format!("ouverture de {}", p.display()), &e))?;
+    let len = f.metadata().map_or(u64::MAX, |m| m.len());
+    if len > MAX_VAULT_SIZE {
+        return Err(invalid());
+    }
+    // Capacité réservée d'avance : aucune réallocation ne laisse de copie non effacée.
+    let mut out = Zeroizing::new(Vec::with_capacity(4096));
+    ombra_core::open(
+        &[Identity::Password(kdf_secret)],
+        &mut BufReader::new(f).take(MAX_VAULT_SIZE),
+        &mut *out,
+        &mut |_| {},
+    )?;
+    let text = std::str::from_utf8(&out).map_err(|_| invalid())?;
+    parse(text)
+}
+
+fn wrong_password() -> CliError {
+    CliError::new(
+        "wrong_key",
+        exit::WRONG_KEY,
+        "mot de passe du coffre incorrect".to_string(),
+        Some(
+            "vérifiez les majuscules et la disposition du clavier. Oublié ? \
+             ombra vault restore, avec vos 12 mots"
+                .into(),
+        ),
+    )
+}
+
+/// Ouvre le coffre : mot de passe lu dans un fichier, ou demandé (3 essais).
+pub fn unlock(ui: &Ui, password_file: Option<&Path>) -> Result<Opened, CliError> {
+    if !exists() {
+        return Err(CliError::with_hint(
+            "aucun coffre n'est configuré sur cet ordinateur",
+            "créez-le avec ombra setup (ou restaurez-le avec vos 12 mots : ombra vault restore)",
+        ));
+    }
+    if let Some(pf) = password_file {
+        let pw = secrets::read_secret_file(pf)?;
+        return attempt(ui, &pw)?.ok_or_else(wrong_password);
+    }
+    if !ui.interactive() {
+        return Err(CliError::usage(
+            "le coffre demande son mot de passe",
+            "lancez la commande dans un terminal, ou ajoutez --vault-password-file FICHIER",
+        ));
+    }
+    for n in 1..=MAX_TRIES {
+        let pw = Zeroizing::new(ui.secret("Mot de passe du coffre", None)?);
+        if let Some(opened) = attempt(ui, &pw)? {
+            return Ok(opened);
+        }
+        if n < MAX_TRIES {
+            ui.warn(&format!("Mot de passe incorrect ({n}/{MAX_TRIES})."));
+        }
+    }
+    Err(wrong_password())
+}
+
+fn attempt(ui: &Ui, password: &str) -> Result<Option<Opened>, CliError> {
+    let secret = kdf_input(password.as_bytes())?;
+    let spinner = ui.spinner("Ouverture du coffre (Argon2id 1 Gio)…");
+    let res = read(&secret);
+    spinner.finish_and_clear();
+    match res {
+        Ok(o) => Ok(Some(o)),
+        Err(e) if e.code == "wrong_key" => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Installe le coffre à partir des 12 mots. Utilisé à la création, à la restauration et en cas
+/// d'oubli du mot de passe. Avec `Binding::Device`, un nouveau secret d'appareil est créé.
+pub fn install(
+    phrase: &RecoveryPhrase,
+    password: &Secret,
+    binding: Binding,
+) -> Result<PathBuf, CliError> {
+    let opened = Opened {
+        profile: phrase.profile_key()?,
+        recovery: phrase.recovery_secret()?.public_key(),
+    };
+    let fp = fingerprint(&opened.recovery);
+    let kdf_secret = match binding {
+        Binding::Device => device::combine(&*device::create(&fp)?, password.as_bytes())?,
+        Binding::PasswordOnly => Zeroizing::new(password.as_bytes().to_vec()),
+    };
+    let p = write(&opened, &kdf_secret)?;
+    let mut config = Config::load()?;
+    config.vault_fingerprint = Some(fp);
+    config.vault_device_bound = Some(binding == Binding::Device);
+    config.save()?;
+    Ok(p)
+}
+
+/// Les 12 mots correspondent-ils au coffre (ou à l'ancienne clé de récupération) enregistré ?
+/// `None` si rien n'est enregistré. Simple contrôle d'ergonomie : la sécurité ne repose pas dessus.
+pub fn matches_config(phrase: &RecoveryPhrase) -> Result<Option<bool>, CliError> {
+    let config = Config::load()?;
+    let derived = phrase.recovery_secret()?.public_key();
+    if let Some(fp) = &config.vault_fingerprint {
+        return Ok(Some(*fp == fingerprint(&derived)));
+    }
+    Ok(config.recovery_key()?.map(|current| current == derived))
+}
+
+/// Change le mot de passe du coffre (clé personnelle et liaison à l'appareil inchangées).
+pub fn change_password(opened: &Opened, password: &Secret) -> Result<PathBuf, CliError> {
+    let secret = kdf_input(password.as_bytes())?;
+    write(opened, &secret)
+}
+
+/// Lit 12 mots depuis un fichier (lignes `#` ignorées).
+pub fn load_phrase_file(path: &Path) -> Result<RecoveryPhrase, CliError> {
+    let text = secrets::read_secret_file_whole(path)?;
+    let kept: Zeroizing<String> = Zeroizing::new(
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    RecoveryPhrase::from_text(&kept).map_err(CliError::core)
+}
+
+/// Saisie masquée des 12 mots. 3 essais.
+pub fn prompt_phrase(ui: &Ui) -> Result<RecoveryPhrase, CliError> {
+    ui.detail("Saisissez vos 12 mots dans l'ordre, séparés par des espaces (saisie masquée).");
+    for n in 1..=MAX_TRIES {
+        let typed = Zeroizing::new(ui.secret("Vos 12 mots", None)?);
+        match RecoveryPhrase::from_text(&typed) {
+            Ok(p) => return Ok(p),
+            Err(e) if n < MAX_TRIES => {
+                ui.warn(&format!("{}. Réessayez ({n}/{MAX_TRIES}).", capital(&e)));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(CliError::interrupted())
+}
+
+fn capital(e: &CoreError) -> String {
+    let s = e.to_string();
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
+/// Lit le nouveau mot de passe du coffre ou le demande (avec contrôle de force).
+pub fn new_password(ui: &Ui, password_file: Option<&Path>) -> Result<Secret, CliError> {
+    match password_file {
+        Some(p) => {
+            let pw = secrets::read_secret_file(p)?;
+            secrets::ensure_strong(&pw)?;
+            Ok(pw)
+        }
+        None if ui.interactive() => secrets::prompt_new_password(ui, "votre coffre"),
+        None => Err(CliError::usage(
+            "un nouveau mot de passe est requis",
+            "lancez la commande dans un terminal, ou ajoutez --password-file FICHIER",
+        )),
+    }
+}
+
+/// Choisit la liaison à l'appareil : jamais de repli silencieux vers le mot de passe seul.
+pub fn choose_binding(ui: &Ui, no_device_binding: bool) -> Result<Binding, CliError> {
+    if no_device_binding {
+        ui.warn("Coffre NON lié à cet appareil : une copie de coffre.ombra ne sera protégée que par votre mot de passe.");
+        return Ok(Binding::PasswordOnly);
+    }
+    if device::available() {
+        return Ok(Binding::Device);
+    }
+    ui.warn(
+        "Le trousseau du système est indisponible : impossible de lier le coffre à cet appareil.",
+    );
+    ui.detail("Le coffre serait alors protégé par votre mot de passe seul (Argon2id 1 Gio).");
+    if ui.interactive() && ui.confirm("Continuer sans liaison à l'appareil ?", false)? {
+        return Ok(Binding::PasswordOnly);
+    }
+    Err(CliError::with_hint(
+        "trousseau du système indisponible",
+        "déverrouillez votre trousseau et réessayez, ou acceptez explicitement --no-device-binding",
+    ))
+}

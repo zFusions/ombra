@@ -784,3 +784,411 @@ fn fichier_secret_trop_gros_refuse() {
         .code(2)
         .stderr(predicate::str::contains("trop volumineux"));
 }
+
+/// Argon2id 1 Gio par ouverture de coffre : ces tests passent un par un.
+static VAULT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn vault_guard() -> std::sync::MutexGuard<'static, ()> {
+    VAULT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Installe un coffre à partir de 12 mots générés ; renvoie la phrase.
+fn install_vault(env: &Env) -> String {
+    let phrase = ombra_core::RecoveryPhrase::generate().unwrap();
+    let text = phrase.to_text().to_string();
+    // Numérotation et majuscules tolérées, comme sur une feuille recopiée.
+    let numbered: Vec<String> = text
+        .split(' ')
+        .enumerate()
+        .map(|(i, w)| format!("{}. {}", i + 1, w.to_uppercase()))
+        .collect();
+    fs::write(
+        env.p("mots.txt"),
+        format!("# mes 12 mots\n{}\n", numbered.join("\n")),
+    )
+    .unwrap();
+    env.cmd()
+        .args([
+            "vault",
+            "restore",
+            "--phrase-file",
+            "mots.txt",
+            "--password-file",
+            "mdp.txt",
+            "--no-device-binding",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Coffre restauré"));
+    assert!(env.p("config/coffre.ombra").is_file());
+    let coffre = fs::read(env.p("config/coffre.ombra")).unwrap();
+    assert!(!String::from_utf8_lossy(&coffre).contains("OMK1"));
+    text
+}
+
+#[test]
+fn coffre_chiffre_et_dechiffre_sans_mot_de_passe_par_fichier() {
+    let env = Env::new();
+    let _g = vault_guard();
+    let src = env.sample_tree();
+    install_vault(&env);
+    env.cmd()
+        .args([
+            "seal",
+            "Projets",
+            "--vault-password-file",
+            "mdp.txt",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            r#""methods":["vault","recovery"]"#,
+        ));
+    // Ni mot de passe propre au fichier, ni secret lisible.
+    let info = env
+        .cmd()
+        .args(["info", "Projets.ombra", "--json"])
+        .assert()
+        .success();
+    let out = String::from_utf8(info.get_output().stdout.clone()).unwrap();
+    assert!(!out.contains("password"), "{out}");
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "restauration",
+            "--vault-password-file",
+            "mdp.txt",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Déchiffré et vérifié"));
+    same_tree(&src, &env.p("restauration/Projets"));
+}
+
+#[test]
+fn coffre_mauvais_mot_de_passe_code_3() {
+    let env = Env::new();
+    let _g = vault_guard();
+    env.sample_tree();
+    install_vault(&env);
+    env.cmd()
+        .args(["seal", "Projets", "--vault-password-file", "mdp.txt"])
+        .assert()
+        .success();
+    fs::write(env.p("faux.txt"), "pas-le-bon-mot-de-passe-du-tout\n").unwrap();
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "r",
+            "--vault-password-file",
+            "faux.txt",
+        ])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("mot de passe du coffre incorrect"));
+    assert!(!env.p("r").exists());
+    // Sans terminal ni fichier : erreur claire, pas de blocage.
+    env.cmd()
+        .args(["seal", "Projets", "-o", "x.ombra"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--vault-password-file"));
+}
+
+#[test]
+fn coffre_douze_mots_ouvrent_tout_et_changement_de_mot_de_passe() {
+    let env = Env::new();
+    let _g = vault_guard();
+    env.sample_tree();
+    let words = install_vault(&env);
+    env.cmd()
+        .args(["seal", "Projets", "--vault-password-file", "mdp.txt"])
+        .assert()
+        .success();
+    // Mot de passe oublié : les 12 mots ouvrent directement le fichier.
+    fs::write(env.p("secours.txt"), format!("{words}\n")).unwrap();
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "r1",
+            "--recovery-file",
+            "secours.txt",
+        ])
+        .assert()
+        .success();
+    // Un mot faux est détecté par le contrôle, pas transformé en autre clé.
+    let mut bad: Vec<&str> = words.split(' ').collect();
+    bad.swap(0, 1);
+    fs::write(env.p("faux-mots.txt"), bad.join(" ")).unwrap();
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "r2",
+            "--recovery-file",
+            "faux-mots.txt",
+        ])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("phrase de secours invalide"));
+
+    // Changement de mot de passe : l'ancien ne marche plus, le nouveau oui, le fichier est intact.
+    fs::write(
+        env.p("neuf.txt"),
+        "comete-rivage-falaise-orchidee-tunnel-jeudi\n",
+    )
+    .unwrap();
+    env.cmd()
+        .args([
+            "vault",
+            "password",
+            "--vault-password-file",
+            "mdp.txt",
+            "--password-file",
+            "neuf.txt",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Mot de passe changé"));
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "r3",
+            "--vault-password-file",
+            "mdp.txt",
+        ])
+        .assert()
+        .code(3);
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "r4",
+            "--vault-password-file",
+            "neuf.txt",
+        ])
+        .assert()
+        .success();
+}
+
+#[test]
+fn coffre_restaure_sur_un_autre_ordinateur() {
+    let env = Env::new();
+    let _g = vault_guard();
+    env.sample_tree();
+    install_vault(&env);
+    env.cmd()
+        .args(["seal", "Projets", "--vault-password-file", "mdp.txt"])
+        .assert()
+        .success();
+    // « Nouvel ordinateur » : configuration vide, mêmes 12 mots, autre mot de passe.
+    fs::remove_dir_all(env.p("config")).unwrap();
+    fs::create_dir(env.p("config")).unwrap();
+    fs::write(
+        env.p("autre.txt"),
+        "girafe-lanterne-boussole-verger-nuage-samedi\n",
+    )
+    .unwrap();
+    env.cmd()
+        .args([
+            "vault",
+            "restore",
+            "--phrase-file",
+            "mots.txt",
+            "--password-file",
+            "autre.txt",
+            "--no-device-binding",
+        ])
+        .assert()
+        .success();
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "r",
+            "--vault-password-file",
+            "autre.txt",
+        ])
+        .assert()
+        .success();
+    // D'autres 12 mots ne remplacent pas le coffre sans confirmation.
+    let other = ombra_core::RecoveryPhrase::generate().unwrap();
+    fs::write(env.p("autres-mots.txt"), other.to_text().as_str()).unwrap();
+    env.cmd()
+        .args([
+            "vault",
+            "restore",
+            "--phrase-file",
+            "autres-mots.txt",
+            "--password-file",
+            "autre.txt",
+            "--no-device-binding",
+        ])
+        .assert()
+        .failure();
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "r2",
+            "--vault-password-file",
+            "autre.txt",
+        ])
+        .assert()
+        .success();
+}
+
+#[test]
+fn coffre_mot_de_passe_dedie_pour_partager() {
+    let env = Env::new();
+    let _g = vault_guard();
+    env.sample_tree();
+    install_vault(&env);
+    env.cmd()
+        .args([
+            "seal",
+            "Projets",
+            "--no-vault",
+            "--no-recovery",
+            "--password-file",
+            "mdp.txt",
+            "--kdf",
+            "moderate",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""methods":["password"]"#));
+    env.cmd()
+        .args(["vault", "status", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""configured":true"#));
+}
+
+#[test]
+fn coffre_config_falsifiee_n_ajoute_aucun_acces() {
+    let env = Env::new();
+    let _g = vault_guard();
+    env.sample_tree();
+    install_vault(&env);
+    // Un programme malveillant remplace la clé de récupération de config.toml par la sienne.
+    let attacker = RecoverySecret::generate().unwrap();
+    let cfg = env.p("config/config.toml");
+    let text = fs::read_to_string(&cfg).unwrap();
+    fs::write(
+        &cfg,
+        format!(
+            "recovery_public_key = \"{}\"\n{text}",
+            attacker.public_key().to_encoded()
+        ),
+    )
+    .unwrap();
+    env.cmd()
+        .args(["seal", "Projets", "--vault-password-file", "mdp.txt"])
+        .assert()
+        .success();
+    fs::write(env.p("pirate.txt"), attacker.to_encoded().as_str()).unwrap();
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "r",
+            "--recovery-file",
+            "pirate.txt",
+        ])
+        .assert()
+        .code(3);
+    assert!(!env.p("r").exists());
+}
+
+/// Liaison à l'appareil : le trousseau du système existe sous Windows et macOS.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn coffre_lie_a_l_appareil_inutilisable_ailleurs() {
+    let env = Env::new();
+    let _g = vault_guard();
+    env.sample_tree();
+    let phrase = ombra_core::RecoveryPhrase::generate().unwrap();
+    fs::write(env.p("mots.txt"), phrase.to_text().as_str()).unwrap();
+    env.cmd()
+        .args([
+            "vault",
+            "restore",
+            "--phrase-file",
+            "mots.txt",
+            "--password-file",
+            "mdp.txt",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""device_bound":true"#));
+    let cfg = fs::read_to_string(env.p("config/config.toml")).unwrap();
+    let fp = cfg
+        .lines()
+        .find_map(|l| l.strip_prefix("vault_fingerprint = "))
+        .unwrap()
+        .trim_matches('"')
+        .to_string();
+    let entry = keyring::Entry::new("ombra", &format!("coffre-{fp}")).unwrap();
+
+    env.cmd()
+        .args(["seal", "Projets", "--vault-password-file", "mdp.txt"])
+        .assert()
+        .success();
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "r1",
+            "--vault-password-file",
+            "mdp.txt",
+        ])
+        .assert()
+        .success();
+    // « Autre appareil » : le coffre et le bon mot de passe, mais pas le secret d'appareil.
+    entry.delete_credential().unwrap();
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "r2",
+            "--vault-password-file",
+            "mdp.txt",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("secret d'appareil"));
+    assert!(!env.p("r2").exists());
+    // Les 12 mots restent le secours.
+    env.cmd()
+        .args([
+            "open",
+            "Projets.ombra",
+            "-o",
+            "r3",
+            "--recovery-file",
+            "mots.txt",
+        ])
+        .assert()
+        .success();
+}
