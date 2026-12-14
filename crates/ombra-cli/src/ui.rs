@@ -3,11 +3,12 @@
 use std::io::IsTerminal;
 use std::time::Duration;
 
-use console::{Emoji, Term, style};
+use console::{Emoji, Style, Term, style};
 use dialoguer::theme::ColorfulTheme;
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
 use crate::errors::CliError;
+use crate::render::{self, Row, Tone};
 
 static OK: Emoji<'_, '_> = Emoji("✔ ", "OK ");
 static WARN: Emoji<'_, '_> = Emoji("⚠ ", "! ");
@@ -20,7 +21,55 @@ pub struct Ui {
     pub quiet: bool,
     pub assume_yes: bool,
     interactive: bool,
+    /// Terminal capable d'afficher cadres et couleurs (sinon : lignes sobres pour les journaux).
+    rich: bool,
+    /// Caractères Unicode (cadres arrondis, symboles) ; sinon ASCII.
+    fancy: bool,
+    /// Pictogrammes couleur (🔒) : seulement dans les terminaux qui les affichent bien.
+    emoji: bool,
     theme: ColorfulTheme,
+}
+
+/// Unicode (cadres, ✔) : tous les terminaux modernes, y compris la console Windows 10+.
+/// Emoji : seulement là où ils s'affichent correctement (Windows Terminal, VS Code, macOS, Linux).
+/// `OMBRA_ASCII=1` force l'affichage ASCII.
+fn glyph_support(term: &Term) -> (bool, bool) {
+    let env = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    if env("OMBRA_ASCII") || std::env::var("TERM").is_ok_and(|t| t == "dumb") {
+        return (false, false);
+    }
+    let emoji = if cfg!(windows) {
+        env("WT_SESSION") || env("TERM_PROGRAM") || env("ConEmuANSI")
+    } else {
+        term.features().wants_emoji() || env("TERM_PROGRAM")
+    };
+    (true, emoji)
+}
+
+/// Thème des questions : flèche cyan, élément actif en gras, réponses en vert.
+fn theme(fancy: bool) -> ColorfulTheme {
+    let (prompt, active, inactive, ok, err) = if fancy {
+        ("?", "❯", " ", "✔", "✖")
+    } else {
+        ("?", ">", " ", "ok", "x")
+    };
+    ColorfulTheme {
+        prompt_prefix: style(prompt.to_string()).for_stderr().cyan().bold(),
+        prompt_suffix: style(if fancy { "›" } else { ">" }.to_string())
+            .for_stderr()
+            .black()
+            .bright(),
+        success_prefix: style(ok.to_string()).for_stderr().green().bold(),
+        success_suffix: style("·".to_string()).for_stderr().black().bright(),
+        error_prefix: style(err.to_string()).for_stderr().red().bold(),
+        active_item_prefix: style(active.to_string()).for_stderr().cyan().bold(),
+        inactive_item_prefix: style(inactive.to_string()).for_stderr(),
+        active_item_style: Style::new().for_stderr().cyan().bold(),
+        inactive_item_style: Style::new().for_stderr(),
+        values_style: Style::new().for_stderr().green(),
+        hint_style: Style::new().for_stderr().black().bright(),
+        ..ColorfulTheme::default()
+    }
 }
 
 impl Ui {
@@ -30,13 +79,19 @@ impl Ui {
             console::set_colors_enabled(false);
             console::set_colors_enabled_stderr(false);
         }
-        let interactive = !json && std::io::stdin().is_terminal() && Term::stderr().is_term();
+        let term = Term::stderr();
+        let interactive = !json && std::io::stdin().is_terminal() && term.is_term();
+        let rich = !json && !quiet && term.is_term();
+        let (fancy, emoji) = glyph_support(&term);
         Self {
             json,
             quiet,
             assume_yes,
             interactive,
-            theme: ColorfulTheme::default(),
+            rich,
+            fancy,
+            emoji,
+            theme: theme(fancy),
         }
     }
 
@@ -49,45 +104,188 @@ impl Ui {
         !self.json && !self.quiet
     }
 
+    fn indent(&self) -> &'static str {
+        if self.rich { "  " } else { "" }
+    }
+
     pub fn success(&self, msg: &str) {
         if self.human() {
-            eprintln!("{}{}", style(OK).green().bold(), msg);
+            eprintln!(
+                "{}{}{}",
+                self.indent(),
+                style(OK).for_stderr().green().bold(),
+                msg
+            );
         }
     }
 
     pub fn info(&self, msg: &str) {
         if self.human() {
-            eprintln!("{}{}", style(INFO).cyan(), msg);
+            eprintln!(
+                "{}{}{}",
+                self.indent(),
+                style(INFO).for_stderr().cyan(),
+                msg
+            );
         }
     }
 
     /// Ligne de détail, discrète.
     pub fn detail(&self, msg: &str) {
         if self.human() {
-            eprintln!("  {}", style(msg).dim());
+            eprintln!("{}  {}", self.indent(), style(msg).for_stderr().dim());
         }
     }
 
     pub fn warn(&self, msg: &str) {
         if !self.json {
-            eprintln!("{}{}", style(WARN).yellow().bold(), style(msg).yellow());
+            eprintln!(
+                "{}{}{}",
+                self.indent(),
+                style(WARN).for_stderr().yellow().bold(),
+                style(msg).for_stderr().yellow()
+            );
         }
     }
 
     pub fn title(&self, msg: &str) {
         if self.human() {
-            eprintln!("\n{}", style(msg).bold());
+            eprintln!("\n{}{}", self.indent(), style(msg).for_stderr().bold());
         }
     }
 
-    pub fn blank(&self) {
-        if self.human() {
+    /// Caractères Unicode disponibles.
+    pub fn fancy(&self) -> bool {
+        self.fancy
+    }
+
+    /// Pictogrammes couleur disponibles.
+    pub fn emoji(&self) -> bool {
+        self.emoji
+    }
+
+    fn inner_width(&self) -> usize {
+        let cols = usize::from(Term::stderr().size().1);
+        render::panel_inner_width(if cols == 0 { 80 } else { cols })
+    }
+
+    /// Lignes d'un cadre, prêtes à afficher (indentées).
+    pub fn panel_lines(&self, title: &str, tone: Tone, rows: &[Row]) -> Vec<String> {
+        render::panel(title, tone, rows, self.inner_width(), self.fancy)
+            .into_iter()
+            .map(|l| format!("  {l}"))
+            .collect()
+    }
+
+    /// Carte de résultat : cadre en mode riche, lignes sobres sinon.
+    pub fn card(&self, title: &str, tone: Tone, rows: &[Row]) {
+        if !self.human() {
+            return;
+        }
+        if self.rich {
+            eprintln!();
+            for l in self.panel_lines(title, tone, rows) {
+                eprintln!("{l}");
+            }
+            return;
+        }
+        match tone {
+            Tone::Success => self.success(title),
+            Tone::Warn | Tone::Danger => self.warn(title),
+            Tone::Accent | Tone::Muted => self.info(title),
+        }
+        for row in rows {
+            match row {
+                Row::Blank => {}
+                Row::Text(t) | Row::Note(t) | Row::Strong(t, _) => self.detail(t),
+                Row::Bullet(t) => self.detail(&format!("• {t}")),
+                Row::Kv { label, value, .. } => self.detail(&format!("{label} : {value}")),
+            }
+        }
+    }
+
+    /// Affiche un cadre contenant un secret (toujours, même en --quiet : l'utilisateur doit le lire).
+    /// Retourne le nombre de lignes écrites, pour pouvoir les effacer ensuite.
+    pub fn show_secret(&self, title: &str, rows: &[Row]) -> usize {
+        let lines = zeroize::Zeroizing::new(self.panel_lines(title, Tone::Warn, rows));
+        eprintln!();
+        for l in lines.iter() {
+            eprintln!("{l}");
+        }
+        eprintln!();
+        lines.len() + 2
+    }
+
+    /// En-tête d'une commande : « ◆ ombra › Chiffrement » (mode riche uniquement).
+    pub fn header(&self, what: &str) {
+        if self.rich {
+            let mark = if self.fancy { "◆" } else { "*" };
+            let sep = if self.fancy { "›" } else { ">" };
+            eprintln!();
+            eprintln!(
+                "  {} {} {} {}",
+                style(mark).for_stderr().cyan().bold(),
+                style("ombra").for_stderr().bold(),
+                style(sep).for_stderr().dim(),
+                style(what).for_stderr().bold()
+            );
+        }
+    }
+
+    /// Fil d'étapes (mode riche uniquement).
+    pub fn steps(&self, labels: &[&str], current: usize) {
+        if self.rich {
+            eprintln!();
+            eprintln!("  {}", render::steps(labels, current, self.fancy));
+        }
+    }
+
+    /// Bannière du mode guidé.
+    pub fn banner(&self, status: &[(Tone, String)]) {
+        if !self.human() {
+            return;
+        }
+        eprintln!();
+        for l in render::logo(self.fancy) {
+            eprintln!("  {l}");
+        }
+        eprintln!(
+            "  {}  {}",
+            style("Vos fichiers, scellés.").for_stderr().dim(),
+            style(format!("v{}", env!("CARGO_PKG_VERSION")))
+                .for_stderr()
+                .dim()
+        );
+        eprintln!();
+        for (tone, text) in status {
+            let icon = match (tone, self.fancy) {
+                (Tone::Success, true) => "✔",
+                (Tone::Warn | Tone::Danger, true) => "▲",
+                (_, true) => "•",
+                (Tone::Success, false) => "ok",
+                (_, false) => "!",
+            };
+            eprintln!("  {} {}", tone.paint(icon), style(text).for_stderr().dim());
+        }
+        if !status.is_empty() {
             eprintln!();
         }
     }
 
     /// Affiche une erreur avec sa cause et la solution proposée.
     pub fn error(&self, message: &str, hint: Option<&str>) {
+        if self.rich {
+            let mut rows = vec![Row::Strong(capitalize(message), Tone::Danger)];
+            if let Some(h) = hint {
+                rows.push(Row::Blank);
+                rows.push(Row::kv("Solution", capitalize(h)));
+            }
+            eprintln!();
+            for l in self.panel_lines("Échec", Tone::Danger, &rows) {
+                eprintln!("{l}");
+            }
+            return;
+        }
         eprintln!(
             "{}{}",
             style(FAIL).red().bold(),
@@ -115,10 +313,10 @@ impl Ui {
                 let pb = ProgressBar::with_draw_target(Some(t), ProgressDrawTarget::stderr());
                 pb.set_style(
                     ProgressStyle::with_template(
-                        "  {msg} {bar:32.cyan/blue} {bytes}/{total_bytes} · {bytes_per_sec} · {eta}",
+                        "  {spinner:.cyan} {msg:13} {bar:30.cyan/blue} {percent:>3} %  {bytes:>9} / {total_bytes}  {bytes_per_sec:>11}  reste {eta}",
                     )
                     .unwrap_or_else(|_| ProgressStyle::default_bar())
-                    .progress_chars("━╸─"),
+                    .progress_chars(if self.fancy { "━╸─" } else { "=>-" }),
                 );
                 pb
             }
@@ -126,7 +324,7 @@ impl Ui {
                 let pb = ProgressBar::with_draw_target(None, ProgressDrawTarget::stderr());
                 pb.set_style(
                     ProgressStyle::with_template(
-                        "  {spinner:.cyan} {msg} {bytes} · {bytes_per_sec}",
+                        "  {spinner:.cyan} {msg:13} {bytes:>9}  {bytes_per_sec:>11}  {elapsed}",
                     )
                     .unwrap_or_else(|_| ProgressStyle::default_spinner()),
                 );
@@ -210,6 +408,13 @@ impl Ui {
         }
         q.interact().map_err(CliError::prompt)
     }
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
 }
 
 /// Taille lisible en unités françaises (o, Kio, Mio, Gio, Tio).

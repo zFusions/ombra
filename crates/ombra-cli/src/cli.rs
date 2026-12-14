@@ -143,6 +143,15 @@ impl KdfProfile {
             Self::Paranoid => Argon2Params::PARANOID,
         }
     }
+
+    /// Nom affiché du profil.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Moderate => "modéré (64 Mio)",
+            Self::Default => "standard (256 Mio)",
+            Self::Paranoid => "renforcé (1 Gio)",
+        }
+    }
 }
 
 /// Moyens de déverrouillage.

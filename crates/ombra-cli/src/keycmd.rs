@@ -15,6 +15,7 @@ use crate::cli::{KdfProfile, KeyCommand};
 use crate::config::{self, Config};
 use crate::errors::CliError;
 use crate::fsops::{AtomicFile, Busy, Interruptible, exists};
+use crate::render::{Row, Tone};
 use crate::secrets;
 use crate::ui::Ui;
 use crate::unlock;
@@ -72,15 +73,23 @@ fn write_secret_file(path: &Path, contents: &str) -> Result<(), CliError> {
 fn new_key_file(ui: &Ui, output: &Path) -> Result<(), CliError> {
     let key = KeyFile::generate()?;
     write_secret_file(output, &key.to_file_contents())?;
-    ui.success(&format!("Fichier clé créé : {}", output.display()));
-    ui.detail("256 bits aléatoires. Quiconque possède ce fichier peut ouvrir les fichiers chiffrés avec lui.");
-    ui.detail(
-        "Conservez-le séparément de vos fichiers chiffrés, et faites-en une copie de secours.",
+    ui.card(
+        "Fichier clé créé",
+        Tone::Success,
+        &[
+            Row::kv("Fichier", output.display().to_string()),
+            Row::kv("Force", "256 bits aléatoires"),
+            Row::kv(
+                "Utilisation",
+                format!("ombra seal DOSSIER -k {}", output.display()),
+            ),
+            Row::Blank,
+            Row::bullet("Quiconque possède ce fichier peut ouvrir les fichiers chiffrés avec lui."),
+            Row::bullet(
+                "Conservez-le séparément de vos fichiers chiffrés, avec une copie de secours.",
+            ),
+        ],
     );
-    ui.detail(&format!(
-        "Utilisation : ombra seal DOSSIER -k {}",
-        output.display()
-    ));
     ui.emit_json(
         &json!({"ok": true, "command": "key new", "key_file": output.display().to_string()}),
     );
@@ -126,22 +135,23 @@ pub fn recovery_init_flow(ui: &Ui, force: bool) -> Result<RecoveryPublicKey, Cli
         .collect::<Vec<_>>()
         .join("-");
 
-    let term = Term::stderr();
-    let lines = [
-        String::new(),
-        format!("  {}", style("VOTRE CLÉ DE RÉCUPÉRATION").bold().reverse()),
-        String::new(),
-        format!("  {}", style(encoded.as_str()).bold().cyan()),
-        String::new(),
-        "  Elle ouvre tous les fichiers chiffrés désormais sur cet ordinateur, même sans mot de passe.".into(),
-        "  • Recopiez-la sur papier et rangez-la en lieu sûr (coffre, proche de confiance).".into(),
-        "  • Ne la stockez jamais à côté de vos fichiers chiffrés ni dans un fichier non protégé.".into(),
-        "  • Elle ne sera PLUS JAMAIS affichée. Sans elle ni mot de passe, les données sont perdues.".into(),
-        String::new(),
-    ];
-    for l in &lines {
-        let _ = term.write_line(l);
-    }
+    // Deux lignes de 7 groupes : lisible et facile à recopier.
+    let mid = groups.len().div_ceil(2);
+    let first = Zeroizing::new(groups.get(..mid).unwrap_or_default().join("-") + "-");
+    let second = Zeroizing::new(groups.get(mid..).unwrap_or_default().join("-"));
+    let shown = ui.show_secret(
+        "VOTRE CLÉ DE RÉCUPÉRATION",
+        &[
+            Row::Strong(first.to_string(), Tone::Accent),
+            Row::Strong(second.to_string(), Tone::Accent),
+            Row::Blank,
+            Row::text("Elle ouvre tous les fichiers chiffrés désormais sur cet ordinateur, même sans mot de passe."),
+            Row::Blank,
+            Row::bullet("Recopiez-la sur papier et rangez-la en lieu sûr (coffre, proche de confiance)."),
+            Row::bullet("Ne la stockez jamais à côté de vos fichiers chiffrés ni dans un fichier non protégé."),
+            Row::bullet("Elle ne sera PLUS JAMAIS affichée. Sans elle ni mot de passe, les données sont perdues."),
+        ],
+    );
     let mut extra = 0;
     loop {
         let typed = Zeroizing::new(ui.input(
@@ -163,21 +173,24 @@ pub fn recovery_init_flow(ui: &Ui, force: bool) -> Result<RecoveryPublicKey, Cli
         "J'ai noté ma clé de récupération et je la conserve en lieu sûr",
         false,
     )? {
-        secrets::clear_screen_lines(lines.len() + extra + 1);
+        secrets::clear_screen_lines(shown + extra + 1);
         return Err(CliError::with_hint(
             "clé non enregistrée",
             "relancez ombra key recovery-init quand vous serez prêt",
         ));
     }
-    secrets::clear_screen_lines(lines.len() + extra + 1);
+    secrets::clear_screen_lines(shown + extra + 1);
     let public = secret.public_key();
     config.recovery_public_key = Some(public.to_encoded());
     let path = config.save()?;
-    ui.success("Clé de récupération créée (affichage effacé de l'écran).");
-    ui.detail(&format!(
-        "Seule sa partie publique est enregistrée : {}",
-        path.display()
-    ));
+    ui.card(
+        "Clé de récupération créée",
+        Tone::Success,
+        &[
+            Row::text("Affichage effacé de l'écran. Les prochains fichiers chiffrés pourront être ouverts avec elle."),
+            Row::kv("Enregistré", format!("partie publique seulement, dans {}", path.display())),
+        ],
+    );
     Ok(public)
 }
 
@@ -353,10 +366,17 @@ fn passphrase(ui: &Ui, words: u8, output: Option<&Path>) -> Result<(), CliError>
             "utilisez -o FICHIER pour l'écrire dans un fichier",
         ));
     }
-    eprintln!("\n  {}\n", style(phrase.as_str()).bold().cyan());
-    ui.detail(&format!(
-        "{words} mots tirés au hasard parmi 7776 (liste EFF) : ≈ {bits:.0} bits d'entropie."
-    ));
-    ui.detail("Notez-la maintenant : elle n'est enregistrée nulle part.");
+    ui.show_secret(
+        "Phrase de passe",
+        &[
+            Row::Strong(phrase.to_string(), Tone::Accent),
+            Row::Blank,
+            Row::kv(
+                "Force",
+                format!("{words} mots parmi 7776 (liste EFF) · ≈ {bits:.0} bits"),
+            ),
+            Row::note("Notez-la maintenant : elle n'est enregistrée nulle part."),
+        ],
+    );
     Ok(())
 }

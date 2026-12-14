@@ -14,11 +14,36 @@ use crate::config::Config;
 use crate::errors::{CliError, exit};
 use crate::fsops::{AtomicFile, Busy, Interruptible, exists};
 use crate::keycmd;
+use crate::render::{Row, Tone};
 use crate::secrets::{self, Secret};
 use crate::ui::Ui;
 use crate::unlock;
 
 const EXT: &str = "ombra";
+
+const SEAL_STEPS: [&str; 3] = ["Analyse", "Protection", "Chiffrement"];
+
+fn methods_label(methods: &[&str]) -> String {
+    methods
+        .iter()
+        .map(|m| match *m {
+            "password" => "mot de passe",
+            "recovery" => "clé de récupération",
+            _ => "fichier clé",
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn content_label(files: u64, dirs: u64, bytes: u64) -> String {
+    let plural = |n: u64, one: &str, many: &str| format!("{n} {}", if n > 1 { many } else { one });
+    format!(
+        "{} · {} · {}",
+        plural(files, "fichier", "fichiers"),
+        plural(dirs, "dossier", "dossiers"),
+        crate::ui::bytes(bytes)
+    )
+}
 
 fn is_dash(p: &Path) -> bool {
     p.as_os_str() == "-"
@@ -101,6 +126,7 @@ fn join_thread<T>(
 // ------------------------------------------------------------------ seal
 
 pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
+    ui.header("Chiffrement");
     let from_stdin = is_dash(&args.path);
     let plan = if from_stdin {
         None
@@ -164,6 +190,56 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         );
     }
 
+    // Le fil d'étapes n'a de sens que si l'utilisateur a quelque chose à saisir.
+    let guided = ui.interactive()
+        && args.password_file.is_none()
+        && !args.no_password
+        && key_files.is_empty();
+    if guided {
+        ui.steps(&SEAL_STEPS, 0);
+    }
+    ui.card(
+        "À chiffrer",
+        Tone::Accent,
+        &[
+            Row::kv(
+                "Source",
+                if from_stdin {
+                    "entrée standard".to_string()
+                } else {
+                    args.path.display().to_string()
+                },
+            ),
+            Row::kv(
+                "Contenu",
+                plan.as_ref().map_or_else(
+                    || "flux de données".to_string(),
+                    |p| content_label(p.files, p.dirs, p.bytes),
+                ),
+            ),
+            Row::kv(
+                "Destination",
+                if to_stdout {
+                    "sortie standard".to_string()
+                } else {
+                    output.display().to_string()
+                },
+            ),
+            Row::kv(
+                "Options",
+                format!(
+                    "Argon2id {}{}",
+                    args.kdf.label(),
+                    if args.compress {
+                        " · compression zstd"
+                    } else {
+                        ""
+                    }
+                ),
+            ),
+        ],
+    );
+
     if recovery.is_none() && !args.no_recovery && ui.interactive() {
         ui.warn("Aucune clé de récupération n'est configurée sur cet ordinateur.");
         ui.detail("Elle permet de récupérer vos fichiers si vous oubliez le mot de passe.");
@@ -175,6 +251,9 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         }
     }
 
+    if guided {
+        ui.steps(&SEAL_STEPS, 1);
+    }
     let password: Option<Secret> = if let Some(pf) = &args.password_file {
         let p = secrets::read_secret_file(pf)?;
         secrets::ensure_strong(&p)?;
@@ -230,6 +309,9 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         },
     };
     let total = plan.as_ref().map(|p| p.bytes);
+    if guided {
+        ui.steps(&SEAL_STEPS, 2);
+    }
     let _busy = Busy::start();
     let pb = ui.progress(total, "Chiffrement");
     let mut on_progress = |n: u64| pb.set_position(n);
@@ -296,33 +378,30 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         .map(|p| p.skipped.iter().map(|s| s.display().to_string()).collect())
         .unwrap_or_default();
 
-    if !to_stdout {
-        ui.success(&format!(
-            "Chiffré : {} ({})",
-            output.display(),
-            crate::ui::bytes(summary.sealed_len)
-        ));
-    }
+    let mut rows = vec![
+        Row::kv(
+            "Fichier",
+            if to_stdout {
+                "sortie standard".to_string()
+            } else {
+                output.display().to_string()
+            },
+        ),
+        Row::kv("Taille", crate::ui::bytes(summary.sealed_len)),
+    ];
     if let Some(p) = &plan {
-        ui.detail(&format!(
-            "{} fichier(s), {} dossier(s), {} de données",
-            p.files,
-            p.dirs,
-            crate::ui::bytes(p.bytes)
-        ));
+        rows.push(Row::kv("Contenu", content_label(p.files, p.dirs, p.bytes)));
     }
-    ui.detail(&format!(
-        "Accès : {}",
-        methods
-            .iter()
-            .map(|m| match *m {
-                "password" => "mot de passe",
-                "recovery" => "clé de récupération",
-                _ => "fichier clé",
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+    rows.push(Row::kv_tone("Accès", methods_label(&methods), Tone::Accent));
+    rows.push(Row::kv(
+        "Chiffrement",
+        "XChaCha20-Poly1305 · noms et dates inclus",
     ));
+    rows.push(Row::Blank);
+    rows.push(Row::note(
+        "Gardez une copie de sauvegarde : un fichier endommagé est refusé, pas réparé.",
+    ));
+    ui.card("Chiffré", Tone::Success, &rows);
     for s in &skipped {
         ui.warn(&format!("Ignoré (lien ou fichier spécial) : {s}"));
     }
@@ -355,20 +434,8 @@ fn seal_dry_run(
     recovery: bool,
     key_files: usize,
 ) -> Result<(), CliError> {
-    ui.title("Simulation (--dry-run) : rien ne sera écrit");
-    match plan {
-        Some(p) => ui.info(&format!(
-            "Chiffrerait {} : {} fichier(s), {} dossier(s), {}",
-            args.path.display(),
-            p.files,
-            p.dirs,
-            crate::ui::bytes(p.bytes)
-        )),
-        None => ui.info("Chiffrerait l'entrée standard"),
-    }
-    ui.info(&format!("Vers : {}", output.display()));
-    ui.info(&format!(
-        "Accès : {}{}{}",
+    let access = format!(
+        "{}{}{}",
         if args.no_password && args.password_file.is_none() {
             ""
         } else {
@@ -384,7 +451,26 @@ fn seal_dry_run(
         } else {
             "(pas de clé de récupération)"
         }
-    ));
+    );
+    ui.card(
+        "Simulation (--dry-run) : rien ne sera écrit",
+        Tone::Muted,
+        &[
+            Row::kv(
+                "Chiffrerait",
+                match plan {
+                    Some(p) => format!(
+                        "{} ({})",
+                        args.path.display(),
+                        content_label(p.files, p.dirs, p.bytes)
+                    ),
+                    None => "l'entrée standard".to_string(),
+                },
+            ),
+            Row::kv("Vers", output.display().to_string()),
+            Row::kv("Accès", access),
+        ],
+    );
     if args.delete_original {
         ui.warn(&format!(
             "Supprimerait ensuite l'original {} après vérification",
@@ -489,6 +575,7 @@ fn delete_original(
 // ------------------------------------------------------------------ open
 
 pub fn open(ui: &Ui, args: &OpenArgs) -> Result<(), CliError> {
+    ui.header("Déchiffrement");
     let mut input = open_input(&args.file)?;
     let header = Header::read(&mut input)?;
     if header.flags().archive {
@@ -587,15 +674,25 @@ fn open_archive(
         .iter()
         .map(|n| n.to_string_lossy().into_owned())
         .collect();
-    ui.success(&format!(
-        "Déchiffré et vérifié : {} fichier(s), {} dossier(s) dans {}",
-        report.files,
-        report.dirs,
-        dest.display()
-    ));
-    for n in &names {
-        ui.detail(&format!("→ {}", dest.join(n).display()));
+    let mut rows = vec![
+        Row::kv("Destination", dest.display().to_string()),
+        Row::kv(
+            "Contenu",
+            format!("{} fichier(s) · {} dossier(s)", report.files, report.dirs),
+        ),
+    ];
+    for (i, n) in names.iter().enumerate() {
+        if i == 5 {
+            rows.push(Row::bullet(format!("… et {} autre(s)", names.len() - 5)));
+            break;
+        }
+        rows.push(Row::bullet(dest.join(n).display().to_string()));
     }
+    rows.push(Row::Blank);
+    rows.push(Row::note(
+        "Chaque bloc a été authentifié : le contenu est exactement celui qui a été chiffré.",
+    ));
+    ui.card("Déchiffré et vérifié", Tone::Success, &rows);
     ui.emit_json(&json!({
         "ok": true, "command": "open", "destination": dest.display().to_string(),
         "entries": names, "files": report.files, "dirs": report.dirs,
@@ -690,11 +787,16 @@ fn open_raw(
     };
     pb.finish_and_clear();
     if !to_stdout {
-        ui.success(&format!(
-            "Déchiffré et vérifié : {} ({})",
-            output.display(),
-            crate::ui::bytes(n)
-        ));
+        ui.card(
+            "Déchiffré et vérifié",
+            Tone::Success,
+            &[
+                Row::kv("Fichier", output.display().to_string()),
+                Row::kv("Taille", crate::ui::bytes(n)),
+                Row::Blank,
+                Row::note("Chaque bloc a été authentifié : le contenu est intact."),
+            ],
+        );
     }
     ui.emit_json(&json!({"ok": true, "command": "open", "output": if to_stdout { None } else { Some(output.display().to_string()) }, "bytes": n}));
     Ok(())
@@ -729,44 +831,72 @@ pub fn info(ui: &Ui, args: &InfoArgs) -> Result<(), CliError> {
         })
         .collect();
 
-    ui.title(&format!("{}", args.file.display()));
-    ui.info(&format!(
-        "Format : ombra v{} · XChaCha20-Poly1305 (STREAM) · Argon2id · X25519",
-        header.version()
-    ));
-    ui.info(&format!(
-        "Taille : {} · contenu chiffré ≈ {}",
-        crate::ui::bytes(file_len),
-        crate::ui::bytes(content)
-    ));
-    ui.info(&format!(
-        "Contenu : {}{} · {} bloc(s) de {}",
-        if header.flags().archive {
-            "fichiers ou dossier (noms chiffrés)"
-        } else {
-            "flux brut"
-        },
-        if header.flags().compressed {
-            ", compressé"
-        } else {
-            ""
-        },
-        chunks,
-        crate::ui::bytes(u64::try_from(header.chunk_size()).unwrap_or(0))
-    ));
-    ui.info(&format!("Méthodes d'accès ({}) :", header.slots().len()));
+    ui.header("Informations");
+    let mut rows = vec![
+        Row::kv(
+            "Format",
+            format!(
+                "ombra v{} · XChaCha20-Poly1305 (STREAM) · Argon2id · X25519",
+                header.version()
+            ),
+        ),
+        Row::kv(
+            "Taille",
+            format!(
+                "{} · contenu chiffré ≈ {}",
+                crate::ui::bytes(file_len),
+                crate::ui::bytes(content)
+            ),
+        ),
+        Row::kv(
+            "Contenu",
+            format!(
+                "{}{}",
+                if header.flags().archive {
+                    "fichiers ou dossier (noms chiffrés)"
+                } else {
+                    "flux brut"
+                },
+                if header.flags().compressed {
+                    ", compressé"
+                } else {
+                    ""
+                }
+            ),
+        ),
+        Row::kv(
+            "Blocs",
+            format!(
+                "{chunks} × {}",
+                crate::ui::bytes(u64::try_from(header.chunk_size()).unwrap_or(0))
+            ),
+        ),
+        Row::kv_tone(
+            "Accès",
+            format!("{} méthode(s)", header.slots().len()),
+            Tone::Accent,
+        ),
+    ];
     for s in header.slots() {
-        match s {
-            ombra_core::Slot::Password { params, .. } => ui.detail(&format!(
-                "• mot de passe (Argon2id : {}, {} passes, {} voies)",
+        rows.push(Row::bullet(match s {
+            ombra_core::Slot::Password { params, .. } => format!(
+                "mot de passe (Argon2id : {}, {} passes, {} voies)",
                 crate::ui::bytes(u64::from(params.memory_kib()) * 1024),
                 params.iterations(),
                 params.parallelism()
-            )),
-            other => ui.detail(&format!("• {}", kind_label(other.kind()))),
-        }
+            ),
+            other => kind_label(other.kind()).to_string(),
+        }));
     }
-    ui.detail("Aucun nom de fichier, aucune date ni aucun secret n'est lisible sans la clé.");
+    rows.push(Row::Blank);
+    rows.push(Row::note(
+        "Aucun nom de fichier, aucune date ni aucun secret n'est lisible sans la clé.",
+    ));
+    let title = args.file.file_name().map_or_else(
+        || args.file.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    ui.card(&title, Tone::Accent, &rows);
     ui.emit_json(&json!({
         "ok": true, "command": "info", "file": args.file.display().to_string(),
         "format_version": header.version(), "suite": "xchacha20poly1305-stream-be32",
@@ -779,6 +909,7 @@ pub fn info(ui: &Ui, args: &InfoArgs) -> Result<(), CliError> {
 // ------------------------------------------------------------------ verify
 
 pub fn verify(ui: &Ui, args: &VerifyArgs) -> Result<(), CliError> {
+    ui.header("Vérification");
     let mut input = open_input(&args.file)?;
     let header = Header::read(&mut input)?;
     let _busy = Busy::start();
@@ -786,12 +917,17 @@ pub fn verify(ui: &Ui, args: &VerifyArgs) -> Result<(), CliError> {
         let pb = ui.spinner("Contrôle de structure…");
         let rep = header.verify_structure(&mut input)?;
         pb.finish_and_clear();
-        ui.success(&format!(
-            "Structure intacte : {} bloc(s), somme de contrôle correcte.",
-            rep.chunks
-        ));
-        ui.warn("Contrôle rapide : détecte une corruption accidentelle, pas une modification volontaire.");
-        ui.detail("Pour une garantie cryptographique : ombra verify sans --quick (clé requise).");
+        ui.card(
+            "Structure intacte",
+            Tone::Warn,
+            &[
+                Row::kv("Blocs", rep.chunks.to_string()),
+                Row::kv("Somme", "correcte"),
+                Row::Blank,
+                Row::text("Contrôle rapide : détecte une corruption accidentelle, pas une modification volontaire."),
+                Row::note("Pour une garantie cryptographique : ombra verify sans --quick (clé requise)."),
+            ],
+        );
         ui.emit_json(&json!({"ok": true, "command": "verify", "mode": "quick", "chunks": rep.chunks, "authenticated": false}));
         return Ok(());
     }
@@ -801,10 +937,15 @@ pub fn verify(ui: &Ui, args: &VerifyArgs) -> Result<(), CliError> {
         pb.set_position(n);
     })?;
     pb.finish_and_clear();
-    ui.success(&format!(
-        "Intégrité vérifiée : {} authentifiés, aucune altération.",
-        crate::ui::bytes(n)
-    ));
+    ui.card(
+        "Intégrité vérifiée",
+        Tone::Success,
+        &[
+            Row::kv("Fichier", args.file.display().to_string()),
+            Row::kv("Authentifié", crate::ui::bytes(n)),
+            Row::kv_tone("Résultat", "aucune altération", Tone::Success),
+        ],
+    );
     ui.emit_json(&json!({"ok": true, "command": "verify", "mode": "full", "bytes": n, "authenticated": true}));
     Ok(())
 }

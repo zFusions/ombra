@@ -8,6 +8,7 @@ use ombra_core::{KeyFile, RecoverySecret};
 use zeroize::Zeroizing;
 
 use crate::errors::CliError;
+use crate::render::{Row, Tone};
 use crate::ui::Ui;
 
 pub type Secret = Zeroizing<String>;
@@ -97,8 +98,8 @@ pub fn strength(password: &str) -> Strength {
 }
 
 fn strength_bar(score: u8) -> String {
-    let filled = usize::from(score) + 1;
-    let bar = format!("{}{}", "█".repeat(filled), "░".repeat(5 - filled));
+    let filled = (usize::from(score) + 1) * 4;
+    let bar = format!("{}{}", "━".repeat(filled), "─".repeat(20 - filled));
     let (label, styled) = match score {
         0 | 1 => ("très faible", style(bar).red()),
         2 => ("faible", style(bar).yellow()),
@@ -159,30 +160,33 @@ pub fn prompt_new_password(ui: &Ui) -> Result<Secret, CliError> {
         .ok_or_else(CliError::interrupted)?;
     if choice == 0 {
         let phrase = generate_passphrase(7)?;
-        ui.blank();
-        eprintln!(
-            "  Votre phrase de passe :  {}",
-            style(phrase.as_str()).bold().cyan()
+        let mut shown = ui.show_secret(
+            "Votre phrase de passe",
+            &[
+                Row::Strong(phrase.to_string(), Tone::Accent),
+                Row::Blank,
+                Row::text("Notez-la sur papier ou dans un gestionnaire de mots de passe."),
+                Row::note("Sans elle, et sans clé de récupération, les données seront perdues définitivement."),
+            ],
         );
-        ui.detail("Notez-la sur papier ou dans un gestionnaire de mots de passe. Sans elle,");
-        ui.detail("et sans clé de récupération, les données seront perdues définitivement.");
-        ui.blank();
         loop {
             let typed = Zeroizing::new(
                 ui.secret("Recopiez-la pour confirmer que vous l'avez notée", None)?,
             );
+            shown += 1;
             if typed.trim() == phrase.as_str() {
-                clear_screen_lines(6);
-                ui.success("Phrase de passe confirmée.");
+                clear_screen_lines(shown);
+                ui.success("Phrase de passe confirmée (effacée de l'écran).");
                 return Ok(phrase);
             }
             ui.warn("Ce n'est pas la même phrase. Vérifiez les tirets entre les mots.");
+            shown += 1;
         }
     }
     loop {
         let pw = Zeroizing::new(ui.secret("Mot de passe", Some("Confirmez le mot de passe"))?);
         let s = strength(&pw);
-        eprintln!("  {}", strength_bar(s.score));
+        eprintln!("    {}", strength_bar(s.score));
         match s.reason {
             None => return Ok(pw),
             Some(reason) => {

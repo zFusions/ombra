@@ -25,6 +25,7 @@ mod errors;
 mod fsops;
 mod interactive;
 mod keycmd;
+mod render;
 mod secrets;
 mod ui;
 mod unlock;

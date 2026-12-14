@@ -108,6 +108,8 @@ pg_dump base | ombra seal - -o - -k backup.key --no-password > base.sql.ombra
 | 130 | interrompu par Ctrl+C (aucun fichier partiel conservé) |
 
 Les couleurs sont désactivées avec `--no-color`, `NO_COLOR=1` ou quand la sortie est redirigée.
+Dans un terminal, ombra affiche des cadres et des pictogrammes ; `OMBRA_ASCII=1` force un affichage
+en ASCII pur. Hors terminal (scripts, journaux), la sortie reste en lignes simples.
 
 ## Sécurité
 

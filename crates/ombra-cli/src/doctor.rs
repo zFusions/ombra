@@ -3,12 +3,12 @@
 use std::io::{self, IsTerminal};
 use std::time::Instant;
 
-use console::style;
 use ombra_core::{Argon2Params, Recipient, SealOptions};
 use serde_json::json;
 
 use crate::config::{self, Config};
 use crate::errors::CliError;
+use crate::render::{Row, Tone};
 use crate::ui::Ui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,20 +24,8 @@ struct Check {
     detail: String,
 }
 
-fn print(ui: &Ui, c: &Check) {
-    if ui.json || ui.quiet {
-        return;
-    }
-    let mark = match c.level {
-        Level::Ok => style("✔").green().bold(),
-        Level::Warn => style("⚠").yellow().bold(),
-        Level::Fail => style("✖").red().bold(),
-    };
-    eprintln!("  {mark} {:<28} {}", c.name, style(&c.detail).dim());
-}
-
 pub fn run(ui: &Ui) -> Result<(), CliError> {
-    ui.title(&format!("ombra {} · diagnostic", env!("CARGO_PKG_VERSION")));
+    ui.header("Diagnostic");
     let mut checks = Vec::new();
 
     let mut buf = [0u8; 32];
@@ -95,12 +83,18 @@ pub fn run(ui: &Ui) -> Result<(), CliError> {
         Ok(_) if elapsed <= 3.0 => Check {
             name: "Argon2id (256 Mio)",
             level: Level::Ok,
-            detail: format!("{elapsed:.2} s par tentative"),
+            detail: format!(
+                "{} s par tentative",
+                format!("{elapsed:.2}").replace('.', ",")
+            ),
         },
         Ok(_) => Check {
             name: "Argon2id (256 Mio)",
             level: Level::Warn,
-            detail: format!("{elapsed:.2} s : machine lente, envisagez --kdf moderate"),
+            detail: format!(
+                "{} s : machine lente, envisagez --kdf moderate",
+                format!("{elapsed:.2}").replace('.', ",")
+            ),
         },
         Err(e) => Check {
             name: "Argon2id (256 Mio)",
@@ -142,9 +136,32 @@ pub fn run(ui: &Ui) -> Result<(), CliError> {
         ),
     });
 
-    for c in &checks {
-        print(ui, c);
-    }
+    let rows: Vec<Row> = checks
+        .iter()
+        .map(|c| {
+            let (icon, tone) = match (c.level, ui.fancy()) {
+                (Level::Ok, true) => ("✔", Tone::Success),
+                (Level::Warn, true) => ("▲", Tone::Warn),
+                (Level::Fail, true) => ("✖", Tone::Danger),
+                (Level::Ok, false) => ("ok", Tone::Success),
+                (Level::Warn, false) => ("!", Tone::Warn),
+                (Level::Fail, false) => ("X", Tone::Danger),
+            };
+            Row::kv_tone(c.name, format!("{icon} {}", c.detail), tone)
+        })
+        .collect();
+    let overall = if checks.iter().any(|c| c.level == Level::Fail) {
+        Tone::Danger
+    } else if checks.iter().any(|c| c.level == Level::Warn) {
+        Tone::Warn
+    } else {
+        Tone::Success
+    };
+    ui.card(
+        &format!("ombra {} · environnement", env!("CARGO_PKG_VERSION")),
+        overall,
+        &rows,
+    );
 
     let reminders = [
         "ombra ne protège pas un ordinateur déjà compromis (logiciel espion, enregistreur de frappe).",
@@ -153,12 +170,14 @@ pub fn run(ui: &Ui) -> Result<(), CliError> {
         "La taille approximative des données reste visible ; les noms et dates sont chiffrés.",
         "Gardez une sauvegarde de vos fichiers .ombra : un fichier endommagé est refusé, pas réparé.",
     ];
-    if !ui.json && !ui.quiet {
-        eprintln!("\n{}", style("Rappels de sécurité").bold());
-        for r in reminders {
-            eprintln!("  {} {}", style("•").dim(), r);
-        }
-    }
+    ui.card(
+        "Rappels de sécurité",
+        Tone::Muted,
+        &reminders
+            .iter()
+            .map(|r| Row::bullet(*r))
+            .collect::<Vec<_>>(),
+    );
 
     let failed = checks.iter().any(|c| c.level == Level::Fail);
     ui.emit_json(&json!({

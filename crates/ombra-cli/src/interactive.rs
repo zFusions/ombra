@@ -2,29 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use console::style;
-
 use crate::cli::{InfoArgs, OpenArgs, SealArgs, VerifyArgs};
 use crate::commands;
 use crate::config::Config;
 use crate::doctor;
 use crate::errors::CliError;
 use crate::keycmd;
+use crate::render::Tone;
 use crate::ui::Ui;
-
-fn banner() {
-    eprintln!();
-    eprintln!(
-        "  {}  {}",
-        style("ombra").bold().cyan(),
-        style(env!("CARGO_PKG_VERSION")).dim()
-    );
-    eprintln!(
-        "  {}",
-        style("Chiffrez vos fichiers et dossiers, simplement.").dim()
-    );
-    eprintln!();
-}
 
 fn ask_existing_path(ui: &Ui, prompt: &str) -> Result<PathBuf, CliError> {
     loop {
@@ -52,32 +37,113 @@ fn report(ui: &Ui, result: Result<(), CliError>) {
     eprintln!();
 }
 
+/// Une entrée du menu : icône, action, précision.
+struct Item {
+    icon: &'static str,
+    label: &'static str,
+    hint: &'static str,
+}
+
+fn menu_lines(items: &[Item], fancy: bool) -> Vec<String> {
+    let width = items
+        .iter()
+        .map(|i| i.label.chars().count())
+        .max()
+        .unwrap_or(0);
+    items
+        .iter()
+        .map(|i| {
+            let pad = " ".repeat(width - i.label.chars().count());
+            if fancy {
+                format!("{}  {}{pad}   {}", i.icon, i.label, i.hint)
+            } else {
+                format!("{}{pad}   {}", i.label, i.hint)
+            }
+        })
+        .collect()
+}
+
 pub fn run(ui: &Ui) -> Result<(), CliError> {
-    banner();
+    let mut first = true;
     loop {
         let has_recovery = Config::load()
             .ok()
             .and_then(|c| c.recovery_public_key)
             .is_some();
+        if first {
+            let status = if has_recovery {
+                (Tone::Success, "Clé de récupération configurée".to_string())
+            } else {
+                (
+                    Tone::Warn,
+                    "Aucune clé de récupération : créez-la avant de chiffrer (recommandé)"
+                        .to_string(),
+                )
+            };
+            ui.banner(&[status]);
+            first = false;
+        }
         let recovery_item = if has_recovery {
-            "Afficher ma clé publique de récupération"
+            Item {
+                icon: "🔑",
+                label: "Ma clé de secours",
+                hint: "afficher la clé publique de récupération",
+            }
         } else {
-            "Créer ma clé de récupération (recommandé avant tout)"
+            Item {
+                icon: "🔑",
+                label: "Clé de secours",
+                hint: "créer ma clé de récupération (recommandé)",
+            }
         };
         let items = [
-            "Chiffrer un fichier ou un dossier",
-            "Déchiffrer un fichier .ombra",
-            "Vérifier qu'un fichier .ombra est intact",
-            "Voir les informations d'un fichier .ombra",
+            Item {
+                icon: "🔒",
+                label: "Chiffrer",
+                hint: "un fichier ou un dossier",
+            },
+            Item {
+                icon: "🔓",
+                label: "Déchiffrer",
+                hint: "un fichier .ombra",
+            },
+            Item {
+                icon: "🔍",
+                label: "Vérifier",
+                hint: "qu'un fichier .ombra est intact",
+            },
+            Item {
+                icon: "📄",
+                label: "Informations",
+                hint: "ce que révèle un fichier .ombra",
+            },
             recovery_item,
-            "Générer une phrase de passe",
-            "Générer un fichier clé (usage avancé)",
-            "Vérifier mon environnement",
-            "Quitter",
+            Item {
+                icon: "🎲",
+                label: "Phrase de passe",
+                hint: "en générer une, solide et mémorisable",
+            },
+            Item {
+                icon: "💾",
+                label: "Fichier clé",
+                hint: "en créer un (usage avancé)",
+            },
+            Item {
+                icon: "🩺",
+                label: "Diagnostic",
+                hint: "vérifier mon environnement",
+            },
+            Item {
+                icon: "👋",
+                label: "Quitter",
+                hint: "",
+            },
         ];
+        let lines = menu_lines(&items, ui.emoji());
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let Some(choice) = ui.select(
-            "Que voulez-vous faire ? (flèches puis Entrée, Échap pour quitter)",
-            &items,
+            "Que voulez-vous faire ?  (↑↓ puis Entrée · Échap pour quitter)",
+            &refs,
             0,
         )?
         else {
