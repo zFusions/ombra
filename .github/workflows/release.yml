@@ -1,0 +1,112 @@
+# Publication des binaires ombra.
+# Déclenchée par un tag vX.Y.Z. Produit une release en BROUILLON : un humain la relit et la publie.
+# Chaque archive reçoit une attestation de provenance signée (Sigstore) vérifiable avec
+#   gh attestation verify <archive> --repo <propriétaire>/ombra
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: Binaire ${{ matrix.target }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Outils musl (binaire Linux statique)
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Compilation reproductible
+        shell: bash
+        run: |
+          # Horodatage et chemins neutralisés pour que deux compilations donnent le même binaire.
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export RUSTFLAGS="--remap-path-prefix=$PWD=/ombra --remap-path-prefix=$HOME=/home"
+          # Windows : CRT liée statiquement, aucun redistribuable Visual C++ à installer.
+          if [ "${{ runner.os }}" = "Windows" ]; then RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static"; fi
+          cargo build --release --locked -p ombra --target ${{ matrix.target }}
+      - name: Test rapide du binaire produit
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          BIN=target/${{ matrix.target }}/release/ombra
+          [ -f "$BIN.exe" ] && BIN="$BIN.exe"
+          "$BIN" --version
+          echo "donnees de test" > t.txt
+          printf 'lampe-orbite-sentier-pivoine-glacier-mardi\n' > p.txt
+          OMBRA_CONFIG_DIR="$PWD/cfg" "$BIN" seal t.txt -o t.ombra --password-file p.txt --no-recovery --kdf moderate
+          OMBRA_CONFIG_DIR="$PWD/cfg" "$BIN" verify t.ombra --password-file p.txt
+      - name: Archive
+        shell: bash
+        run: |
+          NAME="ombra-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir "$NAME"
+          cp README.md LICENSE-MIT LICENSE-APACHE NOTICE.md SECURITY.md "$NAME/"
+          cp -r docs "$NAME/docs"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.target }}/release/ombra.exe" "$NAME/"
+            7z a -tzip "$NAME.zip" "$NAME" > /dev/null
+          else
+            cp "target/${{ matrix.target }}/release/ombra" "$NAME/"
+            tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner -czf "$NAME.tar.gz" "$NAME" 2>/dev/null \
+              || tar -czf "$NAME.tar.gz" "$NAME"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: |
+            ombra-*.zip
+            ombra-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Sommes, attestations et brouillon de release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Sommes SHA-256
+        working-directory: dist
+        run: sha256sum ombra-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/ombra-*
+            dist/SHA256SUMS.txt
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            dist/ombra-*
+            dist/SHA256SUMS.txt

@@ -1,0 +1,362 @@
+//! Commandes `ombra key ...`.
+
+use std::fs::File;
+use std::io::{BufReader, Write};
+use std::path::{Path, PathBuf};
+
+use console::{Term, style};
+use ombra_core::{
+    Header, Identity, KeyFile, Recipient, RecoveryPublicKey, RecoverySecret, SlotKind,
+};
+use serde_json::json;
+use zeroize::Zeroizing;
+
+use crate::cli::{KdfProfile, KeyCommand};
+use crate::config::{self, Config};
+use crate::errors::CliError;
+use crate::fsops::{AtomicFile, Busy, Interruptible, exists};
+use crate::secrets;
+use crate::ui::Ui;
+use crate::unlock;
+
+pub fn run(ui: &Ui, cmd: &KeyCommand) -> Result<(), CliError> {
+    match cmd {
+        KeyCommand::New { output } => new_key_file(ui, output),
+        KeyCommand::RecoveryInit { force } => {
+            let public = recovery_init_flow(ui, *force)?;
+            ui.emit_json(&json!({"ok": true, "command": "key recovery-init", "recovery_public_key": public.to_encoded()}));
+            Ok(())
+        }
+        KeyCommand::RecoveryShow => recovery_show(ui),
+        KeyCommand::Recover {
+            file,
+            output,
+            recovery_file,
+            password_file,
+            key_files,
+            kdf,
+            dry_run,
+        } => recover(
+            ui,
+            &RecoverArgs {
+                file,
+                output: output.as_deref(),
+                recovery_file: recovery_file.as_deref(),
+                password_file: password_file.as_deref(),
+                key_files,
+                kdf: *kdf,
+                dry_run: *dry_run,
+            },
+        ),
+        KeyCommand::Passphrase { words, output } => passphrase(ui, *words, output.as_deref()),
+    }
+}
+
+fn write_secret_file(path: &Path, contents: &str) -> Result<(), CliError> {
+    if exists(path) {
+        return Err(CliError::with_hint(
+            format!("{} existe déjà", path.display()),
+            "choisissez un autre nom avec -o ; ombra n'écrase jamais un fichier de clé",
+        ));
+    }
+    let file = AtomicFile::create(path)?;
+    {
+        let mut w = file.writer();
+        w.write_all(contents.as_bytes())
+            .and_then(|()| w.flush())
+            .map_err(|e| CliError::io(&format!("écriture de {}", path.display()), &e))?;
+    }
+    file.commit(false)
+}
+
+fn new_key_file(ui: &Ui, output: &Path) -> Result<(), CliError> {
+    let key = KeyFile::generate()?;
+    write_secret_file(output, &key.to_file_contents())?;
+    ui.success(&format!("Fichier clé créé : {}", output.display()));
+    ui.detail("256 bits aléatoires. Quiconque possède ce fichier peut ouvrir les fichiers chiffrés avec lui.");
+    ui.detail(
+        "Conservez-le séparément de vos fichiers chiffrés, et faites-en une copie de secours.",
+    );
+    ui.detail(&format!(
+        "Utilisation : ombra seal DOSSIER -k {}",
+        output.display()
+    ));
+    ui.emit_json(
+        &json!({"ok": true, "command": "key new", "key_file": output.display().to_string()}),
+    );
+    Ok(())
+}
+
+/// Crée la clé de récupération : affichage unique, confirmation, puis enregistrement de la partie publique.
+pub fn recovery_init_flow(ui: &Ui, force: bool) -> Result<RecoveryPublicKey, CliError> {
+    if !ui.interactive() {
+        return Err(CliError::usage(
+            "la clé de récupération s'affiche une seule fois à l'écran : un terminal est nécessaire",
+            "lancez ombra key recovery-init dans un terminal (sans --json ni redirection)",
+        ));
+    }
+    let mut config = Config::load()?;
+    if config.recovery_public_key.is_some() {
+        if !force {
+            return Err(CliError::with_hint(
+                "une clé de récupération est déjà configurée",
+                "elle reste valable. Pour la remplacer : ombra key recovery-init --force",
+            ));
+        }
+        ui.warn("Les fichiers déjà chiffrés resteront liés à l'ANCIENNE clé de récupération : gardez-la.");
+        if !ui.confirm(
+            "Créer une nouvelle clé de récupération pour les prochains fichiers ?",
+            false,
+        )? {
+            return Err(CliError::with_hint(
+                "opération annulée",
+                "la clé actuelle est conservée",
+            ));
+        }
+    }
+    let secret = RecoverySecret::generate()?;
+    let encoded = secret.to_encoded();
+    let groups: Vec<&str> = encoded.split('-').collect();
+    let tail = groups
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .copied()
+        .collect::<Vec<_>>()
+        .join("-");
+
+    let term = Term::stderr();
+    let lines = [
+        String::new(),
+        format!("  {}", style("VOTRE CLÉ DE RÉCUPÉRATION").bold().reverse()),
+        String::new(),
+        format!("  {}", style(encoded.as_str()).bold().cyan()),
+        String::new(),
+        "  Elle ouvre tous les fichiers chiffrés désormais sur cet ordinateur, même sans mot de passe.".into(),
+        "  • Recopiez-la sur papier et rangez-la en lieu sûr (coffre, proche de confiance).".into(),
+        "  • Ne la stockez jamais à côté de vos fichiers chiffrés ni dans un fichier non protégé.".into(),
+        "  • Elle ne sera PLUS JAMAIS affichée. Sans elle ni mot de passe, les données sont perdues.".into(),
+        String::new(),
+    ];
+    for l in &lines {
+        let _ = term.write_line(l);
+    }
+    let mut extra = 0;
+    loop {
+        let typed = Zeroizing::new(ui.input(
+            &format!(
+                "Pour vérifier, recopiez les 2 derniers groupes ({}-....-....)",
+                style("OMR1").dim()
+            ),
+            None,
+        )?);
+        extra += 1;
+        let norm = typed.trim().to_ascii_uppercase().replace(' ', "-");
+        if norm == tail {
+            break;
+        }
+        ui.warn("Ce ne sont pas les bons caractères. Relisez votre copie.");
+        extra += 1;
+    }
+    if !ui.confirm(
+        "J'ai noté ma clé de récupération et je la conserve en lieu sûr",
+        false,
+    )? {
+        secrets::clear_screen_lines(lines.len() + extra + 1);
+        return Err(CliError::with_hint(
+            "clé non enregistrée",
+            "relancez ombra key recovery-init quand vous serez prêt",
+        ));
+    }
+    secrets::clear_screen_lines(lines.len() + extra + 1);
+    let public = secret.public_key();
+    config.recovery_public_key = Some(public.to_encoded());
+    let path = config.save()?;
+    ui.success("Clé de récupération créée (affichage effacé de l'écran).");
+    ui.detail(&format!(
+        "Seule sa partie publique est enregistrée : {}",
+        path.display()
+    ));
+    Ok(public)
+}
+
+fn recovery_show(ui: &Ui) -> Result<(), CliError> {
+    let config = Config::load()?;
+    let Some(public) = config.recovery_key()? else {
+        return Err(CliError::with_hint(
+            "aucune clé de récupération configurée",
+            "créez-la avec ombra key recovery-init",
+        ));
+    };
+    if ui.json {
+        ui.emit_json(&json!({"ok": true, "command": "key recovery-show", "recovery_public_key": public.to_encoded(), "config": config::path()?.display().to_string()}));
+    } else {
+        println!("{}", public.to_encoded());
+        ui.detail("Clé PUBLIQUE (non secrète) : elle permet seulement d'ajouter l'accès de secours aux nouveaux fichiers.");
+    }
+    Ok(())
+}
+
+struct RecoverArgs<'a> {
+    file: &'a Path,
+    output: Option<&'a Path>,
+    recovery_file: Option<&'a Path>,
+    password_file: Option<&'a Path>,
+    key_files: &'a [PathBuf],
+    kdf: KdfProfile,
+    dry_run: bool,
+}
+
+fn recover(ui: &Ui, args: &RecoverArgs<'_>) -> Result<(), CliError> {
+    let header = {
+        let f = File::open(args.file)
+            .map_err(|e| CliError::io(&format!("ouverture de {}", args.file.display()), &e))?;
+        Header::read(&mut BufReader::new(f))?
+    };
+    if !header
+        .slots()
+        .iter()
+        .any(|s| s.kind() == SlotKind::Recovery)
+    {
+        return Err(CliError::with_hint(
+            "ce fichier n'a pas d'accès par clé de récupération",
+            "il ne peut s'ouvrir qu'avec son mot de passe ou son fichier clé",
+        ));
+    }
+    let dest = args.output.unwrap_or(args.file).to_path_buf();
+    let in_place = args.output.is_none();
+    if !in_place && exists(&dest) {
+        return Err(CliError::with_hint(
+            format!("{} existe déjà", dest.display()),
+            "choisissez un autre nom avec -o",
+        ));
+    }
+    let lost_keyfiles =
+        header.slots().iter().any(|s| s.kind() == SlotKind::KeyFile) && args.key_files.is_empty();
+    if args.dry_run {
+        ui.title("Simulation (--dry-run) : rien ne sera écrit");
+        ui.info(&format!(
+            "Remplacerait les accès de {} par : nouveau mot de passe + clé de récupération",
+            args.file.display()
+        ));
+        ui.info(&format!("Écrirait {}", dest.display()));
+        if lost_keyfiles {
+            ui.warn(
+                "Les accès par fichier clé ne seraient pas conservés (ajoutez -k pour les garder).",
+            );
+        }
+        ui.emit_json(&json!({"ok": true, "command": "key recover", "dry_run": true, "output": dest.display().to_string()}));
+        return Ok(());
+    }
+
+    let secret = match args.recovery_file {
+        Some(p) => secrets::load_recovery_file(p)?,
+        None => unlock::prompt_recovery(ui)?,
+    };
+    // Vérifie la clé avant de demander un nouveau mot de passe.
+    let spinner = ui.spinner("Vérification de la clé de récupération…");
+    let check = header.unlock(&[Identity::Recovery(&secret)]);
+    spinner.finish_and_clear();
+    check?;
+    ui.success("Clé de récupération acceptée.");
+
+    let key_files: Vec<KeyFile> = args
+        .key_files
+        .iter()
+        .map(|p| secrets::load_key_file(p))
+        .collect::<Result<_, _>>()?;
+    let password = match args.password_file {
+        Some(p) => {
+            let pw = secrets::read_secret_file(p)?;
+            secrets::ensure_strong(&pw)?;
+            pw
+        }
+        None => secrets::prompt_new_password(ui)?,
+    };
+    let public = secret.public_key();
+    let mut recipients = vec![
+        Recipient::Password {
+            password: password.as_bytes(),
+            params: args.kdf.params(),
+        },
+        Recipient::Recovery(&public),
+    ];
+    recipients.extend(key_files.iter().map(Recipient::KeyFile));
+    if lost_keyfiles {
+        ui.warn(
+            "Les anciens accès par fichier clé ne sont pas conservés (ajoutez -k pour les garder).",
+        );
+    }
+    if in_place
+        && !ui.confirm(
+            &format!(
+                "Mettre à jour les accès de {} ? (le contenu ne change pas)",
+                args.file.display()
+            ),
+            true,
+        )?
+    {
+        return Err(CliError::with_hint(
+            "opération annulée",
+            "aucun fichier n'a été modifié",
+        ));
+    }
+
+    let _busy = Busy::start();
+    let out = AtomicFile::create(&dest)?;
+    let summary = {
+        let f = File::open(args.file)
+            .map_err(|e| CliError::io(&format!("ouverture de {}", args.file.display()), &e))?;
+        let mut input = Interruptible(BufReader::with_capacity(1 << 16, f));
+        let mut w = out.writer();
+        let pb = ui.progress(None, "Mise à jour");
+        let s = ombra_core::rekey(
+            &[Identity::Recovery(&secret)],
+            &recipients,
+            &mut input,
+            &mut w,
+            &mut |n| pb.set_position(n),
+        )?;
+        w.flush().map_err(|e| CliError::io("écriture", &e))?;
+        pb.finish_and_clear();
+        s
+    };
+    out.commit(in_place)?;
+    ui.success(&format!(
+        "Nouveau mot de passe enregistré : {}",
+        dest.display()
+    ));
+    ui.detail("La clé de contenu est inchangée : une ancienne copie de ce fichier s'ouvre encore avec l'ancien mot de passe.");
+    ui.detail("Si l'ancien mot de passe est compromis, déchiffrez puis rechiffrez entièrement (ombra open puis ombra seal).");
+    ui.emit_json(&json!({"ok": true, "command": "key recover", "output": dest.display().to_string(), "bytes": summary.plaintext_len}));
+    Ok(())
+}
+
+fn passphrase(ui: &Ui, words: u8, output: Option<&Path>) -> Result<(), CliError> {
+    let phrase = secrets::generate_passphrase(words)?;
+    let bits = f64::from(words) * 7776f64.log2();
+    if let Some(path) = output {
+        let mut contents = Zeroizing::new(phrase.to_string());
+        contents.push('\n');
+        write_secret_file(path, &contents)?;
+        ui.success(&format!(
+            "Phrase de passe de {words} mots écrite dans {} (≈ {bits:.0} bits).",
+            path.display()
+        ));
+        ui.emit_json(&json!({"ok": true, "command": "key passphrase", "file": path.display().to_string(), "words": words, "entropy_bits": bits.round()}));
+        return Ok(());
+    }
+    if !Term::stderr().is_term() || ui.json {
+        return Err(CliError::usage(
+            "une phrase de passe ne s'affiche que dans un terminal",
+            "utilisez -o FICHIER pour l'écrire dans un fichier",
+        ));
+    }
+    eprintln!("\n  {}\n", style(phrase.as_str()).bold().cyan());
+    ui.detail(&format!(
+        "{words} mots tirés au hasard parmi 7776 (liste EFF) : ≈ {bits:.0} bits d'entropie."
+    ));
+    ui.detail("Notez-la maintenant : elle n'est enregistrée nulle part.");
+    Ok(())
+}

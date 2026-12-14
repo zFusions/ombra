@@ -1,0 +1,87 @@
+# Modèle de menace d'ombra
+
+Ce document dit noir sur blanc ce qu'ombra protège et ce qu'il ne protège pas.
+Il s'applique au format v1 (`docs/FORMAT.md`) et à la version 0.1 de l'outil.
+
+## 1. Ce que l'on protège
+
+| Bien | Exemple |
+|---|---|
+| Contenu des fichiers | texte, images, bases de données |
+| Noms, arborescence et dates | `Contrats/2026/client-X.pdf` |
+| Intégrité | un fichier modifié ou incomplet n'est jamais restitué |
+| Secrets d'accès | mot de passe, clé de récupération, fichier clé |
+
+## 2. Adversaires considérés
+
+| Adversaire | Capacités | Couvert |
+|---|---|---|
+| **A1. Voleur de stockage** | obtient une copie du `.ombra` (disque volé, cloud, sauvegarde, clé USB perdue) et dispose de beaucoup de puissance de calcul | **oui** |
+| **A2. Intermédiaire actif** | modifie, tronque, réordonne, rejoue ou mélange des fichiers `.ombra` | **oui** (détection, refus explicite) |
+| **A3. Archive piégée** | fabrique un `.ombra` valide (il connaît la clé, ex. un fichier qu'on vous envoie) contenant `../`, liens symboliques, noms réservés | **oui** (extraction défensive) |
+| **A4. Fichier piégé contre les ressources** | en-tête demandant une dérivation Argon2 démesurée, ou archive compressée qui décompresse des téraoctets | **partiellement** (voir 4) |
+| **A5. Logiciel malveillant sur votre machine** | lit la mémoire, enregistre le clavier, capture l'écran | **non** |
+| **A6. Accès physique à la machine allumée** | lit la RAM, le swap, le fichier d'hibernation | **non** |
+| **A7. Contrainte** | vous oblige à donner le mot de passe | **non** |
+
+## 3. Garanties
+
+### Confidentialité (contre A1)
+
+- Contenu chiffré par XChaCha20-Poly1305 avec une clé de 256 bits tirée au hasard pour chaque
+  fichier. Sans l'une des méthodes d'accès, l'attaque directe est hors de portée.
+- Le mot de passe est protégé par Argon2id (256 Mio, 3 passes par défaut), coûteux en mémoire pour
+  ralentir les attaques par GPU et ASIC. **La sécurité dépend alors de la force du mot de passe** :
+  ombra refuse les mots de passe faibles (moins de 12 caractères ou score zxcvbn inférieur à 3) et
+  propose une phrase de passe de 7 mots (environ 90 bits).
+- La clé de récupération et le fichier clé ont 256 bits d'entropie : pas d'attaque par force brute.
+- Les noms de fichiers, l'arborescence et les dates sont dans la partie chiffrée.
+
+### Intégrité (contre A2)
+
+- Chaque bloc de 64 Kio porte un tag Poly1305 ; le compteur et le drapeau « dernier bloc » du
+  STREAM détectent réorganisation, suppression, duplication et troncature.
+- L'en-tête (paramètres, emplacements de clé) est authentifié par HMAC-SHA256.
+- Mélanger l'en-tête d'un fichier avec les données d'un autre est détecté.
+- `ombra open` écrit dans un emplacement temporaire et ne rend le résultat visible qu'après
+  vérification complète. En cas d'échec, rien n'est conservé. **Exception** : avec `-o -`
+  (sortie standard), les données partent au fil de l'eau ; un script doit vérifier le code de
+  sortie (4 = intégrité compromise).
+
+### Extraction (contre A3)
+
+Seuls les fichiers ordinaires et les dossiers sont acceptés. Sont refusés, et l'archive entière
+avec eux : chemins absolus, `..`, liens symboliques et physiques, fichiers spéciaux, entrées en
+double, caractères interdits sous Windows, noms réservés (`CON`, `NUL`, `COM1`...). Rien n'est
+écrit hors du dossier de destination, et rien n'écrase un fichier existant.
+
+## 4. Limites assumées
+
+| Limite | Explication | Que faire |
+|---|---|---|
+| Machine compromise (A5, A6) | un logiciel espion voit le mot de passe et les données en clair | maintenir le système à jour, antivirus, ne pas déchiffrer sur une machine douteuse |
+| Mémoire vive, swap, hibernation | ombra efface ses secrets (`zeroize`), mais le système peut avoir copié des pages sur disque, et les bibliothèques de saisie peuvent garder des copies temporaires | chiffrer le disque entier (BitLocker, FileVault, LUKS) |
+| Effacement de l'original | `--delete-original` fait une suppression simple. Sur SSD, clé USB, système de fichiers journalisé ou copy-on-write, **aucun outil ne peut garantir** l'effacement physique | chiffrer le disque entier dès le départ |
+| Fichiers temporaires en clair | `open` écrit le contenu déchiffré dans un fichier temporaire à côté de la destination ; en cas d'échec il est supprimé, sans effacement physique | déchiffrer sur un disque chiffré |
+| Taille | la taille du contenu est visible à quelques octets près ; avec `--compress`, la taille compressée peut donner des indices sur le contenu | ne pas compresser des données sensibles à cette fuite |
+| Nombre de méthodes d'accès | `info` montre les types d'accès (mot de passe, récupération, fichier clé) et les paramètres Argon2 | sans conséquence pour la confidentialité |
+| `verify --quick` | contrôle une somme SHA-256 non secrète : détecte la corruption accidentelle, **pas** une modification volontaire | utiliser `verify` sans `--quick` |
+| `key recover` | change les méthodes d'accès mais garde la clé de contenu : une **ancienne copie** du fichier s'ouvre encore avec l'ancien mot de passe | si un mot de passe est compromis, déchiffrer puis rechiffrer entièrement |
+| Fichiers piégés coûteux (A4) | les paramètres Argon2 sont bornés (4 Gio, 64 passes) ; au-delà du profil `paranoid`, ombra demande confirmation avant de calculer. Une archive compressée fabriquée par quelqu'un qui connaît la clé peut remplir le disque lors de l'extraction (le dossier temporaire est supprimé en cas d'échec) | n'ouvrir que des fichiers de sources connues, surveiller l'espace disque |
+| Suppression de l'original | `--delete-original` déchiffre et relit toute l'archive, compare le nombre de fichiers, de dossiers et d'octets avec l'original, et refuse si l'original contient des liens ou a changé. Une modification de contenu à taille identique entre la vérification et la suppression reste indétectable | ne pas modifier les fichiers pendant l'opération |
+| Perte de tous les accès | sans mot de passe, ni clé de récupération, ni fichier clé, les données sont **définitivement perdues** ; il n'existe aucune porte dérobée | créer la clé de récupération et la conserver hors ligne |
+| Canaux auxiliaires | les implémentations RustCrypto sont écrites pour s'exécuter en temps constant, sans garantie formelle sur toutes les plateformes | pertinent surtout pour les machines partagées |
+| Cryptographie post-quantique | X25519 (clé de récupération) n'est pas résistant à un ordinateur quantique ; le chiffrement symétrique (256 bits) l'est raisonnablement | une suite v2 pourra ajouter un échange de clé hybride |
+
+## 5. Hypothèses
+
+- Le générateur aléatoire du système d'exploitation est sûr.
+- Les primitives (XChaCha20-Poly1305, Argon2id, HKDF, HMAC-SHA256, X25519) et leurs
+  implémentations RustCrypto et dalek sont correctes. Elles sont largement utilisées et ont été
+  auditées, mais **ombra lui-même n'a pas encore fait l'objet d'un audit externe**.
+- Le binaire exécuté est bien celui publié (vérifier l'attestation de provenance, voir README).
+
+## 6. Statut
+
+Version 0.1, non auditée. Avant toute utilisation pour des données critiques, un audit externe
+du format, du noyau `ombra-core` et de l'extraction est recommandé.

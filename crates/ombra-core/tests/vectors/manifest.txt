@@ -1,0 +1,8 @@
+# Vecteurs de test ombra v1. Format : nom|methode|secret|sha256 du contenu
+# Générés de façon déterministe par seal_tests.rs ; ne pas modifier à la main.
+v1-password-empty|password|ombra-vecteur-de-test|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+v1-password-multichunk|password|ombra-vecteur-de-test|044818450f0e62a26b08a573a1b759ddb3928dab94d38106bdb87f126f2f30c2
+v1-keyfile-exact-multiple|keyfile|OMK1-6NXJ-KA2Q-7PFS-EPHR-YYVP-HOSQ-UNJD-UWYI-U2H4-6IVP-DC44-VUAH-6Y6T-LGTI|2af5d3dffc8442daccee445639ed726c2148eb693ee20407214076bc65c14fc3
+v1-all-slots|password|ombra-vecteur-de-test|1cefe4bf30659f8fa716002456584afa79301848477ad5217c5f8c83ef034b0e
+v1-all-slots|recovery|OMR1-SLY3-PFWG-WZ52-Z22E-VUR3-XI6S-LGQV-NI6P-65A4-H5WN-57MF-DAL2-3CVD-NCDC|1cefe4bf30659f8fa716002456584afa79301848477ad5217c5f8c83ef034b0e
+v1-all-slots|keyfile|OMK1-6NXJ-KA2Q-7PFS-EPHR-YYVP-HOSQ-UNJD-UWYI-U2H4-6IVP-DC44-VUAH-6Y6T-LGTI|1cefe4bf30659f8fa716002456584afa79301848477ad5217c5f8c83ef034b0e

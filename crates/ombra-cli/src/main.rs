@@ -1,0 +1,104 @@
+//! ombra : chiffrement de fichiers et dossiers.
+//!
+//! Codes de sortie : 0 succès, 1 erreur, 2 utilisation, 3 mauvaise clé,
+//! 4 intégrité (fichier modifié ou endommagé), 5 format inconnu, 130 interruption.
+
+// Exceptions de style assumées pour une interface en ligne de commande :
+// les options clap sont naturellement des booléens, et les commandes se lisent
+// mieux d'un seul tenant. Aucune de ces règles ne concerne la sécurité.
+#![allow(
+    clippy::struct_excessive_bools,
+    clippy::fn_params_excessive_bools,
+    clippy::too_many_lines,
+    clippy::single_match_else,
+    clippy::unnecessary_wraps,
+    clippy::needless_pass_by_value,
+    clippy::unused_self
+)]
+
+mod archive;
+mod cli;
+mod commands;
+mod config;
+mod doctor;
+mod errors;
+mod fsops;
+mod interactive;
+mod keycmd;
+mod secrets;
+mod ui;
+mod unlock;
+
+use std::process::ExitCode;
+
+use clap::FromArgMatches;
+use serde_json::json;
+
+use crate::cli::{Cli, Command};
+use crate::errors::{CliError, exit};
+use crate::ui::Ui;
+
+fn print_help_for(path: &[String]) -> Result<(), CliError> {
+    let mut cmd = cli::command();
+    cmd.build();
+    let mut current = &mut cmd;
+    for name in path {
+        current = current.find_subcommand_mut(name).ok_or_else(|| {
+            CliError::usage(
+                format!("commande inconnue : {name}"),
+                "ombra help affiche la liste des commandes",
+            )
+        })?;
+    }
+    current
+        .print_help()
+        .map_err(|e| CliError::io("affichage de l'aide", &e))
+}
+
+fn dispatch(ui: &Ui, command: Option<Command>) -> Result<(), CliError> {
+    match command {
+        None if ui.interactive() => interactive::run(ui),
+        None => print_help_for(&[]),
+        Some(Command::Seal(a)) => commands::seal(ui, &a),
+        Some(Command::Open(a)) => commands::open(ui, &a),
+        Some(Command::Info(a)) => commands::info(ui, &a),
+        Some(Command::Verify(a)) => commands::verify(ui, &a),
+        Some(Command::Key(k)) => keycmd::run(ui, &k),
+        Some(Command::Doctor) => doctor::run(ui),
+        Some(Command::Help { command }) => print_help_for(&command),
+    }
+}
+
+fn main() -> ExitCode {
+    let matches = match cli::command().try_get_matches() {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = e.print();
+            return ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(exit::USAGE));
+        }
+    };
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = e.print();
+            return ExitCode::from(exit::USAGE);
+        }
+    };
+    let ui = Ui::new(cli.json, cli.quiet, cli.yes, cli.no_color);
+    fsops::install_ctrlc_handler();
+
+    match dispatch(&ui, cli.command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            if ui.json {
+                println!(
+                    "{}",
+                    json!({"ok": false, "error": {"code": e.code, "message": e.message, "hint": e.hint}})
+                );
+            } else {
+                ui.error(&e.message, e.hint.as_deref());
+            }
+            ExitCode::from(e.exit)
+        }
+    }
+}

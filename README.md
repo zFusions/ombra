@@ -1,0 +1,137 @@
+# ombra
+
+**Chiffrez vos fichiers et dossiers, simplement et solidement.**
+Un outil en ligne de commande open source.
+
+[English version](docs/README.en.md) · [Guide débutant](docs/GUIDE_FR.md) · [Modèle de menace](docs/THREAT_MODEL.md) · [Format](docs/FORMAT.md)
+
+```text
+$ ombra seal Contrats
+› Comment voulez-vous protéger ce fichier ?
+  ❯ Générer une phrase de passe facile à retenir (recommandé)
+✔ Chiffré : Contrats.ombra (2,4 Mio)
+  12 fichier(s), 3 dossier(s), 2,4 Mio de données
+  Accès : mot de passe, clé de récupération
+
+$ ombra open Contrats.ombra
+✔ Déchiffré et vérifié : 12 fichier(s), 3 dossier(s) dans .
+```
+
+<!-- Captures animées à ajouter : docs/img/seal.gif et docs/img/open.gif -->
+
+## Pourquoi cet outil
+
+- **Pour tout le monde.** Lancez `ombra` sans argument : un menu en français vous guide.
+  Aucune connaissance technique n'est nécessaire.
+- **Aucune cryptographie maison.** XChaCha20-Poly1305, Argon2id, HKDF, HMAC-SHA256 et X25519,
+  issus des bibliothèques auditées RustCrypto et dalek.
+- **Rien n'est restitué s'il a été modifié.** Chaque bloc est authentifié ; un fichier altéré,
+  tronqué ou piégé est refusé, et aucune donnée partielle n'est laissée sur le disque.
+- **Une clé de récupération**, notée une fois sur papier, rouvre vos fichiers si vous oubliez
+  le mot de passe.
+- **Les noms et dates sont chiffrés**, pas seulement le contenu.
+- **Pour les scripts aussi** : options complètes, `--json`, codes de sortie stables, aucun secret
+  sur la sortie standard.
+- **Un seul binaire** pour Windows, macOS et Linux, sans dépendance.
+- **Honnête sur ses limites** : voir [ce qu'ombra ne protège pas](docs/THREAT_MODEL.md#4-limites-assumées).
+
+## Installation
+
+Téléchargez le binaire pour votre système depuis la page
+[Releases](https://github.com/zFusions/ombra/releases), ou avec Rust installé :
+
+```sh
+cargo install --locked --git https://github.com/zFusions/ombra ombra
+```
+
+### Vérifier un téléchargement
+
+Chaque binaire publié est construit par GitHub Actions et accompagné d'une attestation de
+provenance signée (Sigstore). Avec la CLI GitHub :
+
+```sh
+gh attestation verify ombra-x86_64-pc-windows-msvc.zip --repo zFusions/ombra
+```
+
+et comparez la somme : `sha256sum -c SHA256SUMS.txt`.
+
+## Premiers pas
+
+```sh
+ombra key recovery-init        # une seule fois : créez et notez votre clé de récupération
+ombra seal Documents           # crée Documents.ombra
+ombra open Documents.ombra     # restaure Documents/ après vérification complète
+ombra info Documents.ombra     # métadonnées publiques, sans aucun secret
+ombra verify Documents.ombra   # vérifie l'intégrité sans rien écrire
+ombra doctor                   # vérifie votre environnement
+```
+
+## Utilisation avancée et scripts
+
+| Commande | Rôle |
+|---|---|
+| `ombra seal CHEMIN [-o SORTIE]` | chiffre un fichier, un dossier, ou l'entrée standard (`-`) |
+| `ombra open FICHIER [-o DEST]` | déchiffre et vérifie |
+| `ombra info FICHIER` | métadonnées publiques |
+| `ombra verify FICHIER [--quick]` | vérification complète (clé requise) ou structurelle |
+| `ombra key new` | génère un fichier clé de 256 bits |
+| `ombra key recovery-init` / `recovery-show` | crée ou affiche la clé de récupération |
+| `ombra key recover FICHIER` | nouveau mot de passe grâce à la clé de récupération |
+| `ombra key passphrase` | phrase de passe de 7 mots (liste EFF) |
+| `ombra doctor` | diagnostic |
+| `ombra help COMMANDE` | aide détaillée avec exemples |
+
+Options utiles : `--json`, `-q`, `-y` (confirmations), `--dry-run`, `--force`, `--compress`,
+`--kdf moderate|default|paranoid`, `-k FICHIER_CLÉ`, `--password-file`, `--recovery-file`.
+Le mot de passe ne se passe jamais en argument (il apparaîtrait dans l'historique et la liste
+des processus).
+
+```sh
+# Sauvegarde nocturne chiffrée avec un fichier clé, sans interaction
+ombra --json seal /srv/data -o /backup/data.ombra -k /root/backup.key --no-password
+
+# Flux : attention, avec -o - les données sortent au fil de l'eau,
+# vérifiez toujours le code de sortie.
+pg_dump base | ombra seal - -o - -k backup.key --no-password > base.sql.ombra
+```
+
+### Codes de sortie
+
+| Code | Signification |
+|---|---|
+| 0 | succès |
+| 1 | erreur (fichier introuvable, droits, disque plein...) |
+| 2 | utilisation incorrecte ou saisie impossible |
+| 3 | mauvais mot de passe ou mauvaise clé |
+| 4 | intégrité : fichier modifié, endommagé, tronqué ou archive piégée |
+| 5 | pas un fichier ombra, ou version non prise en charge |
+| 130 | interrompu par Ctrl+C (aucun fichier partiel conservé) |
+
+Les couleurs sont désactivées avec `--no-color`, `NO_COLOR=1` ou quand la sortie est redirigée.
+
+## Sécurité
+
+- [Modèle de menace](docs/THREAT_MODEL.md) : garanties et limites.
+- [Format de fichier](docs/FORMAT.md) : spécification complète et
+  [vecteurs de test](crates/ombra-core/tests/vectors/manifest.txt).
+- [Signaler une vulnérabilité](SECURITY.md).
+
+**Statut : version 0.1, pas encore auditée par un tiers.**
+
+## Développement
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo deny check
+cargo +nightly fuzz run header        # depuis fuzz/ ; sous Windows, ajouter au PATH le
+                                      # dossier MSVC contenant clang_rt.asan_dynamic-x86_64.dll
+```
+
+Structure : `crates/ombra-core` (cryptographie et format, sans E/S terminal),
+`crates/ombra-cli` (interface), `fuzz/` (cibles cargo-fuzz), `docs/`.
+
+## Licence
+
+Au choix : [MIT](LICENSE-MIT) ou [Apache-2.0](LICENSE-APACHE).
+Liste de mots des phrases de passe : EFF, CC BY 3.0 US (voir [NOTICE.md](NOTICE.md)).
