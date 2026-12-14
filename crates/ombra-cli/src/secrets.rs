@@ -179,53 +179,65 @@ pub fn generate_passphrase(words: u8) -> Result<Secret, CliError> {
     Ok(out)
 }
 
-/// Saisie guidée d'un nouveau mot de passe : phrase générée (recommandé) ou choix personnel.
-pub fn prompt_new_password(ui: &Ui, what: &str) -> Result<Secret, CliError> {
+/// Ce que protège un nouveau mot de passe.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PasswordFor {
+    /// Le coffre personnel : tapé à chaque utilisation.
+    Vault,
+    /// Un fichier à partager : transmis au destinataire.
+    File,
+}
+
+/// Saisie guidée d'un nouveau mot de passe : généré (recommandé) ou choisi.
+pub fn prompt_new_password(ui: &Ui, purpose: PasswordFor) -> Result<Secret, CliError> {
+    let (question, title, note) = match purpose {
+        PasswordFor::Vault => (
+            "Mot de passe du coffre",
+            "Votre mot de passe du coffre",
+            "C'est lui que vous taperez à chaque utilisation. Notez-le.",
+        ),
+        PasswordFor::File => (
+            "Mot de passe de ce fichier",
+            "Mot de passe du fichier",
+            "À transmettre au destinataire par un autre moyen (appel, SMS).",
+        ),
+    };
     let choice = ui
         .select(
-            &format!("Comment voulez-vous protéger {what} ?"),
-            &[
-                "Générer une phrase de passe facile à retenir (recommandé)",
-                "Choisir mon propre mot de passe",
-            ],
+            question,
+            &["Le générer pour moi (recommandé)", "Le choisir moi-même"],
             0,
         )?
         .ok_or_else(CliError::interrupted)?;
     if choice == 0 {
-        let phrase = generate_passphrase(7)?;
+        let generated = generate_passphrase(6)?;
         let mut shown = ui.show_secret(
-            "Votre phrase de passe",
+            title,
             &[
-                Row::Strong(phrase.to_string(), Tone::Accent),
+                Row::Strong(generated.to_string(), Tone::Accent),
                 Row::Blank,
-                Row::text("Notez-la sur papier ou dans un gestionnaire de mots de passe."),
-                Row::note("Sans elle, et sans clé de récupération, les données seront perdues définitivement."),
+                Row::note(note),
             ],
         );
         loop {
-            let typed = Zeroizing::new(
-                ui.secret("Recopiez-la pour confirmer que vous l'avez notée", None)?,
-            );
+            let typed = Zeroizing::new(ui.secret("Retapez-le pour confirmer", None)?);
             shown += 1;
-            if typed.trim() == phrase.as_str() {
+            if typed.trim() == generated.as_str() {
                 clear_screen_lines(shown);
-                ui.success("Phrase de passe confirmée (effacée de l'écran).");
-                return Ok(phrase);
+                ui.success("Mot de passe confirmé.");
+                return Ok(generated);
             }
-            ui.warn("Ce n'est pas la même phrase. Vérifiez les tirets entre les mots.");
+            ui.warn("Différent. Les mots sont séparés par des tirets.");
             shown += 1;
         }
     }
     loop {
-        let pw = Zeroizing::new(ui.secret("Mot de passe", Some("Confirmez le mot de passe"))?);
+        let pw = Zeroizing::new(ui.secret("Mot de passe", Some("Confirmez"))?);
         let s = strength(&pw);
         eprintln!("    {}", strength_bar(s.score));
         match s.reason {
             None => return Ok(pw),
-            Some(reason) => {
-                ui.warn(&format!("Mot de passe refusé : {reason}."));
-                ui.detail("Astuce : une phrase de 5 mots ou plus sans rapport entre eux est à la fois forte et mémorisable.");
-            }
+            Some(reason) => ui.warn(&format!("Refusé : {reason}.")),
         }
     }
 }

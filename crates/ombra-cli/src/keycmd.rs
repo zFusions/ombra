@@ -292,7 +292,7 @@ fn recover(ui: &Ui, args: &RecoverArgs<'_>) -> Result<(), CliError> {
             secrets::ensure_strong(&pw)?;
             pw
         }
-        None => secrets::prompt_new_password(ui, "ce fichier")?,
+        None => secrets::prompt_new_password(ui, secrets::PasswordFor::File)?,
     };
     let public = secret.public_key();
     let mut recipients = vec![
@@ -374,7 +374,7 @@ fn passphrase(ui: &Ui, words: u8, output: Option<&Path>) -> Result<(), CliError>
         ));
     }
     ui.show_secret(
-        "Phrase de passe",
+        "Mot de passe généré",
         &[
             Row::Strong(phrase.to_string(), Tone::Accent),
             Row::Blank,
@@ -382,7 +382,7 @@ fn passphrase(ui: &Ui, words: u8, output: Option<&Path>) -> Result<(), CliError>
                 "Force",
                 format!("{words} mots parmi 7776 (liste EFF) · ≈ {bits:.0} bits"),
             ),
-            Row::note("Notez-la maintenant : elle n'est enregistrée nulle part."),
+            Row::note("Notez-le maintenant : il n'est enregistré nulle part."),
         ],
     );
     Ok(())

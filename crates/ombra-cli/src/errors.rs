@@ -110,8 +110,8 @@ impl CliError {
                 "wrong_key",
                 exit::WRONG_KEY,
                 Some(
-                    "vérifiez le mot de passe (majuscules, disposition du clavier). En cas d'oubli : \
-                     ombra open FICHIER --recovery, puis ombra key recover FICHIER",
+                    "vérifiez le mot de passe (majuscules, tirets, disposition du clavier). \
+                     Fichier de votre coffre : vos 12 mots l'ouvrent aussi (ombra open FICHIER --recovery)",
                 ),
             ),
             CoreError::HeaderAuthFailed

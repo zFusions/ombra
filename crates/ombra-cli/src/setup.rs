@@ -10,7 +10,7 @@ use crate::cli::VaultCommand;
 use crate::config::Config;
 use crate::errors::CliError;
 use crate::render::{Row, Tone};
-use crate::secrets::{self, Secret, clear_screen_lines};
+use crate::secrets::{self, Secret};
 use crate::ui::Ui;
 use crate::vault;
 
@@ -39,8 +39,10 @@ fn cancelled() -> CliError {
 
 /// `ombra setup`.
 pub fn run(ui: &Ui) -> Result<(), CliError> {
-    ui.header("Premier lancement");
-    welcome(ui)
+    ui.set_guided(true);
+    let res = welcome(ui);
+    ui.set_guided(false);
+    res
 }
 
 /// Accueil : créer le coffre, le restaurer avec les 12 mots, ou reporter.
@@ -52,40 +54,32 @@ pub fn welcome(ui: &Ui) -> Result<(), CliError> {
             "mot de passe : ombra vault password · oubli ou autres 12 mots : ombra vault restore",
         ));
     }
+    ui.screen("Bienvenue");
     ui.card(
-        "Bienvenue dans ombra",
+        "Votre coffre",
         Tone::Accent,
         &[
-            Row::text(
-                "Vos fichiers seront protégés par votre coffre personnel. Il se crée une seule fois :",
-            ),
+            Row::text("Il protège tous vos fichiers. À créer une seule fois :"),
             Row::Blank,
-            Row::kv("1", "12 mots de secours, à écrire sur papier"),
-            Row::kv("2", "une vérification rapide de votre copie"),
-            Row::kv("3", "un mot de passe : le seul à retenir au quotidien"),
-            Row::Blank,
-            Row::note(
-                "Les 12 mots récupèrent tout : mot de passe oublié, ordinateur perdu ou remplacé.",
-            ),
+            Row::kv("1", "12 mots de secours, sur papier"),
+            Row::kv("2", "vérification de votre copie"),
+            Row::kv("3", "votre mot de passe"),
         ],
     );
+    eprintln!();
     let choice = ui.select(
-        "Par quoi commencer ?",
+        "Commencer",
         &[
-            "Créer mon coffre (première utilisation)",
-            "J'ai déjà mes 12 mots (nouvel ordinateur)",
+            "Créer mon coffre",
+            "Restaurer avec mes 12 mots",
             "Plus tard",
         ],
         0,
     )?;
-    eprintln!();
     match choice {
         Some(0) => create(ui),
         Some(1) => restore(ui, None, None, false),
-        _ => {
-            ui.info("D'accord. Le coffre pourra être créé depuis le menu, ou avec ombra setup.");
-            Ok(())
-        }
+        _ => Ok(()),
     }
 }
 
@@ -144,38 +138,37 @@ fn create(ui: &Ui) -> Result<(), CliError> {
     let phrase = RecoveryPhrase::generate()?;
     let words = phrase.words();
     loop {
-        ui.steps(&STEPS, 0);
+        ui.screen_steps("Création du coffre", &STEPS, 0);
         let mut rows: Vec<Row> = word_grid(&words)
             .into_iter()
             .map(|l| Row::Strong(l, Tone::Accent))
             .collect();
         rows.extend([
             Row::Blank,
-            Row::bullet("Écrivez-les sur papier, dans l'ordre, et rangez la feuille en lieu sûr."),
-            Row::bullet("Ni photo, ni fichier, ni e-mail : qui les lit peut ouvrir vos fichiers."),
-            Row::bullet("Ils ne seront plus affichés après cette étape."),
+            Row::note("Sur papier, dans l'ordre. Jamais en photo ni dans un fichier."),
         ]);
-        let shown = ui.show_secret("VOS 12 MOTS DE SECOURS", &rows);
-        let noted = ui.confirm("J'ai écrit les 12 mots sur papier", false)?;
-        clear_screen_lines(shown + 1);
+        ui.show_secret("Vos 12 mots de secours", &rows);
+        let noted = ui.pause("Notez-les, puis")?;
+        // Écran et historique effacés : les mots ne restent nulle part.
+        ui.clear();
         if !noted {
             return Err(cancelled());
         }
-
-        ui.steps(&STEPS, 1);
-        ui.detail("Recopiez quelques mots depuis votre feuille (les mots sont masqués à l'écran).");
+        ui.screen_steps("Création du coffre", &STEPS, 1);
+        eprintln!();
         if verify_copy(ui, &words)? {
             break;
         }
-        ui.warn("Trop d'erreurs : les 12 mots vont être réaffichés. Corrigez votre feuille.");
+        ui.warn("Trop d'erreurs. Les mots vont être réaffichés.");
+        if !ui.pause("Corrigez votre feuille :")? {
+            ui.clear();
+            return Err(cancelled());
+        }
     }
-    ui.success("Copie vérifiée.");
-
-    ui.steps(&STEPS, 2);
-    ui.detail(
-        "Ce mot de passe ouvre votre coffre sur cet ordinateur. En cas d'oubli : vos 12 mots.",
-    );
-    let password = secrets::prompt_new_password(ui, "votre coffre")?;
+    ui.clear();
+    ui.screen_steps("Création du coffre", &STEPS, 2);
+    eprintln!();
+    let password = secrets::prompt_new_password(ui, secrets::PasswordFor::Vault)?;
     let binding = vault::choose_binding(ui, false)?;
     finish(ui, &phrase, &password, binding, "Coffre créé", "setup")
 }
@@ -196,10 +189,7 @@ fn verify_copy(ui: &Ui, words: &[&str]) -> Result<bool, CliError> {
             if tries >= TRIES_PER_WORD {
                 return Ok(false);
             }
-            ui.warn(&format!(
-                "Ce n'est pas le mot n°{}. Relisez votre feuille ({tries}/{TRIES_PER_WORD}).",
-                pos + 1
-            ));
+            ui.warn(&format!("Incorrect ({tries}/{TRIES_PER_WORD})."));
         }
     }
     Ok(true)
@@ -263,15 +253,16 @@ fn finish(
     let res = vault::install(phrase, password, binding);
     spinner.finish_and_clear();
     let path = res?;
+    ui.screen(title);
     ui.card(
         title,
         Tone::Success,
         &[
             Row::kv("Coffre", path.display().to_string()),
             Row::kv("Protection", protection_label(binding)),
-            Row::kv("Secours", "vos 12 mots, sur papier (jamais enregistrés)"),
+            Row::kv("Secours", "vos 12 mots (jamais enregistrés)"),
             Row::Blank,
-            Row::text("C'est prêt : chiffrez et déchiffrez depuis le menu, ou avec ombra seal / ombra open. Seul votre mot de passe vous sera demandé."),
+            Row::note("Désormais, seul votre mot de passe vous sera demandé."),
         ],
     );
     ui.emit_json(&json!({

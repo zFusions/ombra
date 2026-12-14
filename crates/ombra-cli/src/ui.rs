@@ -11,7 +11,7 @@ use crate::errors::CliError;
 use crate::render::{self, Row, Tone};
 
 static OK: Emoji<'_, '_> = Emoji("✔ ", "OK ");
-static WARN: Emoji<'_, '_> = Emoji("⚠ ", "! ");
+static WARN: Emoji<'_, '_> = Emoji("▲ ", "! ");
 static INFO: Emoji<'_, '_> = Emoji("› ", "> ");
 static FAIL: Emoji<'_, '_> = Emoji("✖ ", "X ");
 
@@ -25,26 +25,20 @@ pub struct Ui {
     rich: bool,
     /// Caractères Unicode (cadres arrondis, symboles) ; sinon ASCII.
     fancy: bool,
-    /// Pictogrammes couleur (🔒) : seulement dans les terminaux qui les affichent bien.
-    emoji: bool,
+    /// Mode guidé : chaque écran efface le précédent et porte son propre en-tête.
+    guided: std::cell::Cell<bool>,
     theme: ColorfulTheme,
 }
 
 /// Unicode (cadres, ✔) : tous les terminaux modernes, y compris la console Windows 10+.
-/// Emoji : seulement là où ils s'affichent correctement (Windows Terminal, VS Code, macOS, Linux).
 /// `OMBRA_ASCII=1` force l'affichage ASCII.
-fn glyph_support(term: &Term) -> (bool, bool) {
-    let env = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
-    if env("OMBRA_ASCII") || std::env::var("TERM").is_ok_and(|t| t == "dumb") {
-        return (false, false);
-    }
-    let emoji = if cfg!(windows) {
-        env("WT_SESSION") || env("TERM_PROGRAM") || env("ConEmuANSI")
-    } else {
-        term.features().wants_emoji() || env("TERM_PROGRAM")
-    };
-    (true, emoji)
+fn unicode_support() -> bool {
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    !(set("OMBRA_ASCII") || std::env::var("TERM").is_ok_and(|t| t == "dumb"))
 }
+
+/// Efface l'écran ET l'historique de défilement : un secret affiché ne doit pas rester accessible.
+const CLEAR_ALL: &str = "\x1b[H\x1b[2J\x1b[3J";
 
 /// Thème des questions : flèche cyan, élément actif en gras, réponses en vert.
 fn theme(fancy: bool) -> ColorfulTheme {
@@ -82,7 +76,7 @@ impl Ui {
         let term = Term::stderr();
         let interactive = !json && std::io::stdin().is_terminal() && term.is_term();
         let rich = !json && !quiet && term.is_term();
-        let (fancy, emoji) = glyph_support(&term);
+        let fancy = unicode_support();
         Self {
             json,
             quiet,
@@ -90,7 +84,7 @@ impl Ui {
             interactive,
             rich,
             fancy,
-            emoji,
+            guided: std::cell::Cell::new(false),
             theme: theme(fancy),
         }
     }
@@ -159,9 +153,78 @@ impl Ui {
         self.fancy
     }
 
-    /// Pictogrammes couleur disponibles.
-    pub fn emoji(&self) -> bool {
-        self.emoji
+    /// Active le mode guidé (écrans successifs, sans en-tête de commande).
+    pub fn set_guided(&self, on: bool) {
+        self.guided.set(on);
+    }
+
+    /// Efface tout l'affichage, historique compris (mode riche uniquement).
+    pub fn clear(&self) {
+        if self.rich {
+            eprint!("{CLEAR_ALL}");
+        }
+    }
+
+    /// Nouvel écran : efface l'affichage et pose un en-tête net.
+    pub fn screen(&self, title: &str) {
+        if !self.rich {
+            self.header(title);
+            return;
+        }
+        self.clear();
+        let width = self.inner_width() + 4;
+        let left = format!(" ombra  {}  {title}", if self.fancy { "›" } else { ">" });
+        let version = format!("v{} ", env!("CARGO_PKG_VERSION"));
+        let pad = width.saturating_sub(console::measure_text_width(&left) + version.len());
+        eprintln!();
+        eprintln!(
+            "  {}{}{}",
+            style(&left).for_stderr().bold(),
+            " ".repeat(pad),
+            style(version).for_stderr().dim()
+        );
+        eprintln!(
+            "  {}",
+            style(if self.fancy { "━" } else { "=" }.repeat(width))
+                .for_stderr()
+                .cyan()
+        );
+    }
+
+    /// Écran d'une étape : en-tête puis fil d'étapes.
+    pub fn screen_steps(&self, title: &str, labels: &[&str], current: usize) {
+        self.screen(title);
+        if self.rich {
+            eprintln!("  {}", render::steps(labels, current, self.fancy));
+        }
+    }
+
+    /// Attend Entrée (vrai) ou Échap (faux). Sans terminal : continue.
+    pub fn pause(&self, message: &str) -> Result<bool, CliError> {
+        if !self.interactive {
+            return Ok(true);
+        }
+        let term = Term::stderr();
+        eprintln!();
+        eprintln!(
+            "  {} {}",
+            style(message).for_stderr().dim(),
+            style(if self.fancy {
+                "↵ Entrée"
+            } else {
+                "[Entrée]"
+            })
+            .for_stderr()
+            .cyan()
+        );
+        loop {
+            match term.read_key() {
+                Ok(console::Key::Enter) => return Ok(true),
+                Ok(console::Key::Escape) => return Ok(false),
+                Ok(_) => {}
+                Err(e) => return Err(CliError::io("lecture du clavier", &e)),
+            }
+        }
     }
 
     fn inner_width(&self) -> usize {
@@ -218,7 +281,7 @@ impl Ui {
 
     /// En-tête d'une commande : « ◆ ombra › Chiffrement » (mode riche uniquement).
     pub fn header(&self, what: &str) {
-        if self.rich {
+        if self.rich && !self.guided.get() {
             let mark = if self.fancy { "◆" } else { "*" };
             let sep = if self.fancy { "›" } else { ">" };
             eprintln!();
@@ -232,19 +295,12 @@ impl Ui {
         }
     }
 
-    /// Fil d'étapes (mode riche uniquement).
-    pub fn steps(&self, labels: &[&str], current: usize) {
-        if self.rich {
-            eprintln!();
-            eprintln!("  {}", render::steps(labels, current, self.fancy));
-        }
-    }
-
     /// Bannière du mode guidé.
     pub fn banner(&self, status: &[(Tone, String)]) {
         if !self.human() {
             return;
         }
+        self.clear();
         eprintln!();
         for l in render::logo(self.fancy) {
             eprintln!("  {l}");
@@ -265,7 +321,7 @@ impl Ui {
                 (Tone::Success, false) => "ok",
                 (_, false) => "!",
             };
-            eprintln!("  {} {}", tone.paint(icon), style(text).for_stderr().dim());
+            eprintln!("  {} {}", tone.paint(icon), text);
         }
         if !status.is_empty() {
             eprintln!();

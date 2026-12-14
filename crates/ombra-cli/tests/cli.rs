@@ -1118,8 +1118,9 @@ fn coffre_config_falsifiee_n_ajoute_aucun_acces() {
     assert!(!env.p("r").exists());
 }
 
-/// Liaison à l'appareil : le trousseau du système existe sous Windows et macOS.
-#[cfg(any(windows, target_os = "macos"))]
+/// Liaison à l'appareil, avec le vrai Gestionnaire d'identification de Windows.
+/// (Le trousseau macOS des machines de CI n'est pas utilisable sans session ouverte.)
+#[cfg(windows)]
 #[test]
 fn coffre_lie_a_l_appareil_inutilisable_ailleurs() {
     let env = Env::new();
@@ -1147,7 +1148,10 @@ fn coffre_lie_a_l_appareil_inutilisable_ailleurs() {
         .unwrap()
         .trim_matches('"')
         .to_string();
-    let entry = keyring::Entry::new("ombra", &format!("coffre-{fp}")).unwrap();
+    let store: std::sync::Arc<keyring_core::CredentialStore> =
+        windows_native_keyring_store::Store::new().unwrap();
+    let entry =
+        keyring_core::Entry::new_in_store(&store, "ombra", &format!("coffre-{fp}")).unwrap();
 
     env.cmd()
         .args(["seal", "Projets", "--vault-password-file", "mdp.txt"])

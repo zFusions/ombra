@@ -228,7 +228,9 @@ pub fn unlock(ui: &Ui, password_file: Option<&Path>) -> Result<Opened, CliError>
             return Ok(opened);
         }
         if n < MAX_TRIES {
-            ui.warn(&format!("Mot de passe incorrect ({n}/{MAX_TRIES})."));
+            ui.warn(&format!(
+                "Incorrect ({n}/{MAX_TRIES}). C'est le mot de passe choisi à la création du coffre (avec ses tirets s'il a été généré)."
+            ));
         }
     }
     Err(wrong_password())
@@ -331,7 +333,7 @@ pub fn new_password(ui: &Ui, password_file: Option<&Path>) -> Result<Secret, Cli
             secrets::ensure_strong(&pw)?;
             Ok(pw)
         }
-        None if ui.interactive() => secrets::prompt_new_password(ui, "votre coffre"),
+        None if ui.interactive() => secrets::prompt_new_password(ui, secrets::PasswordFor::Vault),
         None => Err(CliError::usage(
             "un nouveau mot de passe est requis",
             "lancez la commande dans un terminal, ou ajoutez --password-file FICHIER",

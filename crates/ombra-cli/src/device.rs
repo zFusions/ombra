@@ -9,8 +9,11 @@
 //! Aucun repli silencieux : si le trousseau est indisponible, l'utilisateur est prévenu et
 //! choisit explicitement un coffre non lié (`--no-device-binding`).
 
+use std::sync::{Arc, OnceLock};
+
 use hmac::digest::KeyInit;
 use hmac::{Hmac, Mac};
+use keyring_core::{CredentialStore, Entry};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -19,11 +22,35 @@ use crate::errors::CliError;
 const SERVICE: &str = "ombra";
 const LABEL: &[u8] = b"ombra/v1/vault-password";
 
-fn entry(fingerprint: &str) -> Result<keyring::Entry, CliError> {
-    keyring::Entry::new(SERVICE, &format!("coffre-{fingerprint}")).map_err(unavailable)
+/// Magasin natif du système, initialisé une seule fois.
+fn store() -> Result<Arc<CredentialStore>, CliError> {
+    static STORE: OnceLock<Result<Arc<CredentialStore>, String>> = OnceLock::new();
+    STORE
+        .get_or_init(|| {
+            #[cfg(windows)]
+            let store = windows_native_keyring_store::Store::new();
+            #[cfg(target_os = "macos")]
+            let store = apple_native_keyring_store::keychain::Store::new();
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let store = dbus_secret_service_keyring_store::Store::new();
+            store
+                .map(|s| -> Arc<CredentialStore> { s })
+                .map_err(|e| e.to_string())
+        })
+        .clone()
+        .map_err(|e| {
+            CliError::with_hint(
+                format!("trousseau du système indisponible : {e}"),
+                "déverrouillez votre session ou votre trousseau, puis réessayez",
+            )
+        })
 }
 
-fn unavailable(e: keyring::Error) -> CliError {
+fn entry(fingerprint: &str) -> Result<Entry, CliError> {
+    Entry::new_in_store(&store()?, SERVICE, &format!("coffre-{fingerprint}")).map_err(unavailable)
+}
+
+fn unavailable(e: keyring_core::Error) -> CliError {
     CliError::with_hint(
         format!("trousseau du système inaccessible : {e}"),
         "déverrouillez votre session ou votre trousseau, puis réessayez",
@@ -32,7 +59,10 @@ fn unavailable(e: keyring::Error) -> CliError {
 
 /// Le trousseau du système est-il utilisable ? (essai d'écriture puis d'effacement)
 pub fn available() -> bool {
-    let Ok(e) = keyring::Entry::new(SERVICE, "test-disponibilite") else {
+    let Ok(store) = store() else {
+        return false;
+    };
+    let Ok(e) = Entry::new_in_store(&store, SERVICE, "test-disponibilite") else {
         return false;
     };
     let ok = e.set_secret(b"ombra").is_ok();
@@ -54,7 +84,7 @@ pub fn create(fingerprint: &str) -> Result<Zeroizing<[u8; 32]>, CliError> {
 /// Relit le secret d'appareil. Erreur explicite s'il a disparu.
 pub fn load(fingerprint: &str) -> Result<Zeroizing<[u8; 32]>, CliError> {
     let raw = Zeroizing::new(entry(fingerprint)?.get_secret().map_err(|e| match e {
-        keyring::Error::NoEntry => CliError::with_hint(
+        keyring_core::Error::NoEntry => CliError::with_hint(
             "le secret d'appareil du coffre est introuvable (session ou système réinstallé ?)",
             "retrouvez l'accès avec vos 12 mots : ombra vault restore",
         ),

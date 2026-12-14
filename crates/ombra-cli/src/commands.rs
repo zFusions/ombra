@@ -22,8 +22,6 @@ use crate::vault;
 
 const EXT: &str = "ombra";
 
-const SEAL_STEPS: [&str; 3] = ["Analyse", "Protection", "Chiffrement"];
-
 fn methods_label(methods: &[&str]) -> String {
     methods
         .iter()
@@ -108,8 +106,8 @@ fn kind_name(kind: SlotKind) -> &'static str {
 fn kind_label(kind: SlotKind) -> &'static str {
     match kind {
         SlotKind::Password => "mot de passe",
-        SlotKind::Recovery => "clé de récupération",
-        SlotKind::KeyFile => "fichier clé",
+        SlotKind::Recovery => "secours (12 mots)",
+        SlotKind::KeyFile => "coffre ou fichier clé",
     }
 }
 
@@ -186,7 +184,10 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         && !args.no_password
         && key_files.is_empty()
         && vault::exists();
-    if use_vault {
+    // Avec un coffre, config.toml n'est jamais une source de clé de récupération (il pourrait
+    // être falsifié) : en mode coffre elle vient du coffre, en partage il n'y en a pas.
+    let has_vault = vault::exists();
+    if has_vault {
         recovery = None;
     }
 
@@ -202,15 +203,6 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         );
     }
 
-    // Le fil d'étapes n'a de sens que si l'utilisateur a quelque chose à saisir.
-    let guided = ui.interactive()
-        && !use_vault
-        && args.password_file.is_none()
-        && !args.no_password
-        && key_files.is_empty();
-    if guided {
-        ui.steps(&SEAL_STEPS, 0);
-    }
     ui.card(
         "À chiffrer",
         Tone::Accent,
@@ -244,6 +236,8 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
                     "{}{}",
                     if use_vault {
                         "votre coffre".to_string()
+                    } else if has_vault && args.key_files.is_empty() && !args.no_password {
+                        "mot de passe du fichier (pour le partager)".to_string()
                     } else {
                         format!("mot de passe · Argon2id {}", args.kdf.label())
                     },
@@ -257,7 +251,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         ],
     );
 
-    if recovery.is_none() && !args.no_recovery && !use_vault && ui.interactive() {
+    if recovery.is_none() && !args.no_recovery && !has_vault && ui.interactive() {
         ui.warn("Aucune clé de récupération n'est configurée sur cet ordinateur.");
         ui.detail("Elle permet de récupérer vos fichiers si vous oubliez le mot de passe.");
         if ui.confirm(
@@ -268,9 +262,6 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         }
     }
 
-    if guided {
-        ui.steps(&SEAL_STEPS, 1);
-    }
     let password: Option<Secret> = if use_vault {
         let opened = vault::unlock(ui, args.vault_password_file.as_deref())?;
         // La clé de récupération vient du coffre authentifié, jamais de config.toml.
@@ -286,7 +277,10 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     } else if args.no_password || !key_files.is_empty() {
         None
     } else if ui.interactive() {
-        Some(secrets::prompt_new_password(ui, "ce fichier")?)
+        Some(secrets::prompt_new_password(
+            ui,
+            secrets::PasswordFor::File,
+        )?)
     } else {
         return Err(CliError::usage(
             "mot de passe requis en mode non interactif",
@@ -311,7 +305,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     }
     if let Some(r) = &recovery {
         recipients.push(Recipient::Recovery(r));
-    } else if !args.no_recovery {
+    } else if !args.no_recovery && !has_vault {
         ui.warn("Sans clé de récupération, un mot de passe ou fichier clé perdu signifie des données perdues définitivement.");
     }
 
@@ -334,9 +328,6 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         },
     };
     let total = plan.as_ref().map(|p| p.bytes);
-    if guided {
-        ui.steps(&SEAL_STEPS, 2);
-    }
     let _busy = Busy::start();
     let pb = ui.progress(total, "Chiffrement");
     let mut on_progress = |n: u64| pb.set_position(n);

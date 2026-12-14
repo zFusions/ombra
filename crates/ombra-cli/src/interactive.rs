@@ -38,7 +38,6 @@ fn report(ui: &Ui, result: Result<(), CliError>) {
     if let Err(e) = result {
         ui.error(&e.message, e.hint.as_deref());
     }
-    eprintln!();
 }
 
 /// Ce que l'utilisateur peut faire.
@@ -59,29 +58,28 @@ enum Action {
     Back,
 }
 
-/// Une entrée de menu : action, icône, libellé, précision.
-struct Item(Action, &'static str, &'static str, &'static str);
+/// Une entrée de menu : action, libellé, précision.
+struct Item(Action, &'static str, &'static str);
 
-fn lines(items: &[Item], emoji: bool) -> Vec<String> {
-    let width = items.iter().map(|i| i.2.chars().count()).max().unwrap_or(0);
+fn lines(items: &[Item]) -> Vec<String> {
+    let width = items.iter().map(|i| i.1.chars().count()).max().unwrap_or(0);
     items
         .iter()
-        .map(|Item(_, icon, label, hint)| {
+        .map(|Item(_, label, hint)| {
             let pad = " ".repeat(width - label.chars().count());
-            if emoji {
-                format!("{icon}  {label}{pad}   {hint}")
+            if hint.is_empty() {
+                (*label).to_string()
             } else {
-                format!("{label}{pad}   {hint}")
+                format!("{label}{pad}   {}", console::style(hint).for_stderr().dim())
             }
         })
         .collect()
 }
 
 fn choose(ui: &Ui, prompt: &str, items: &[Item]) -> Result<Action, CliError> {
-    let text = lines(items, ui.emoji());
+    let text = lines(items);
     let refs: Vec<&str> = text.iter().map(String::as_str).collect();
     let picked = ui.select(prompt, &refs, 0)?;
-    eprintln!();
     Ok(picked
         .and_then(|i| items.get(i))
         .map_or(Action::Quit, |i| i.0))
@@ -92,21 +90,19 @@ fn main_menu(has_vault: bool) -> Vec<Item> {
     if !has_vault {
         items.push(Item(
             Action::CreateVault,
-            "✨",
             "Créer mon coffre",
-            "2 minutes, à faire une seule fois (recommandé)",
+            "2 minutes, une seule fois",
         ));
     }
     items.extend([
-        Item(Action::Seal, "🔒", "Chiffrer", "un fichier ou un dossier"),
-        Item(Action::Open, "🔓", "Déchiffrer", "un fichier .ombra"),
+        Item(Action::Seal, "Chiffrer", "un fichier ou un dossier"),
+        Item(Action::Open, "Déchiffrer", "un fichier .ombra"),
         Item(
             Action::More,
-            "🧰",
             "Plus d'options",
-            "vérifier, mot de passe, secours, outils",
+            "vérifier, mot de passe, secours",
         ),
-        Item(Action::Quit, "👋", "Quitter", ""),
+        Item(Action::Quit, "Quitter", ""),
     ]);
     items
 }
@@ -115,13 +111,11 @@ fn more_menu(has_vault: bool) -> Vec<Item> {
     let mut items = vec![
         Item(
             Action::Verify,
-            "🔍",
             "Vérifier",
             "qu'un fichier .ombra est intact",
         ),
         Item(
             Action::Info,
-            "📄",
             "Informations",
             "ce que révèle un fichier .ombra",
         ),
@@ -130,13 +124,11 @@ fn more_menu(has_vault: bool) -> Vec<Item> {
         items.extend([
             Item(
                 Action::ChangePassword,
-                "🔑",
                 "Changer mon mot de passe",
                 "celui du coffre",
             ),
             Item(
                 Action::Restore,
-                "🆘",
                 "Mot de passe oublié",
                 "retrouver l'accès avec mes 12 mots",
             ),
@@ -144,45 +136,32 @@ fn more_menu(has_vault: bool) -> Vec<Item> {
     } else {
         items.push(Item(
             Action::Restore,
-            "🆘",
             "J'ai déjà mes 12 mots",
             "restaurer mon coffre sur cet ordinateur",
         ));
     }
     items.extend([
-        Item(
-            Action::Doctor,
-            "🩺",
-            "Diagnostic",
-            "vérifier mon environnement",
-        ),
+        Item(Action::Doctor, "Diagnostic", "vérifier mon environnement"),
         Item(
             Action::Passphrase,
-            "🎲",
-            "Phrase de passe",
-            "en générer une, solide et mémorisable",
+            "Générer un mot de passe",
+            "solide et facile à retenir",
         ),
-        Item(
-            Action::KeyFile,
-            "💾",
-            "Fichier clé",
-            "en créer un (usage avancé)",
-        ),
-        Item(Action::Back, "🔙", "Retour", ""),
+        Item(Action::KeyFile, "Fichier clé", "en créer un (usage avancé)"),
+        Item(Action::Back, "Retour", ""),
     ]);
     items
 }
 
 fn seal(ui: &Ui, has_vault: bool) -> Result<(), CliError> {
-    ui.detail("Exemple : C:\\Users\\vous\\Documents\\Contrats  ou  ~/Documents/photo.jpg");
-    let path = ask_existing_path(ui, "Fichier ou dossier à chiffrer")?;
+    let path = ask_existing_path(ui, "Fichier ou dossier (glisser-déposer possible)")?;
     let mut args = SealArgs::new(path);
     if has_vault {
         let how = ui.select(
-            "Comment le protéger ?",
+            "Pour qui ?",
             &[
-                "Avec mon coffre (recommandé : rien de plus à retenir)",
-                "Avec un mot de passe dédié (pour l'envoyer à quelqu'un)",
+                "Pour moi            protégé par mon coffre",
+                "Pour quelqu'un      protégé par un mot de passe à lui transmettre",
             ],
             0,
         )?;
@@ -195,8 +174,13 @@ fn seal(ui: &Ui, has_vault: bool) -> Result<(), CliError> {
 }
 
 fn open(ui: &Ui) -> Result<(), CliError> {
-    let file = ask_existing_path(ui, "Fichier .ombra à déchiffrer")?;
-    let dest = ui.input("Dossier de destination", Some("."))?;
+    let file = ask_existing_path(ui, "Fichier .ombra (glisser-déposer possible)")?;
+    // Par défaut : à côté du fichier chiffré, pas dans le dossier d'où ombra a été lancé.
+    let beside = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| ".".to_string(), |p| p.display().to_string());
+    let dest = ui.input("Dossier de destination", Some(&beside))?;
     commands::open(ui, &OpenArgs::new(file, Some(PathBuf::from(dest.trim()))))
 }
 
@@ -256,38 +240,66 @@ fn run_action(ui: &Ui, action: Action, has_vault: bool) -> Result<(), CliError> 
     }
 }
 
-pub fn run(ui: &Ui) -> Result<(), CliError> {
-    let mut has_vault = vault::exists();
+/// Titre d'écran de chaque action.
+fn title(action: Action) -> &'static str {
+    match action {
+        Action::CreateVault => "Bienvenue",
+        Action::Seal => "Chiffrer",
+        Action::Open => "Déchiffrer",
+        Action::Verify => "Vérifier",
+        Action::Info => "Informations",
+        Action::ChangePassword => "Mot de passe du coffre",
+        Action::Restore => "Restauration du coffre",
+        Action::Doctor => "Diagnostic",
+        Action::Passphrase => "Générer un mot de passe",
+        Action::KeyFile => "Fichier clé",
+        Action::More | Action::Quit | Action::Back => "",
+    }
+}
+
+fn home(ui: &Ui, has_vault: bool) {
     let status = if has_vault {
-        (
-            Tone::Success,
-            "Coffre prêt : seul votre mot de passe vous sera demandé".to_string(),
-        )
+        (Tone::Success, "Coffre prêt".to_string())
     } else {
         (
-            Tone::Accent,
-            "Premier lancement : créons votre coffre".to_string(),
+            Tone::Warn,
+            "Aucun coffre : commencez par le créer".to_string(),
         )
     };
     ui.banner(&[status]);
-    if !has_vault {
+}
+
+pub fn run(ui: &Ui) -> Result<(), CliError> {
+    ui.set_guided(true);
+    let res = menu_loop(ui);
+    ui.set_guided(false);
+    ui.clear();
+    res
+}
+
+fn menu_loop(ui: &Ui) -> Result<(), CliError> {
+    if !vault::exists() {
         report(ui, setup::welcome(ui));
+        ui.pause("Continuer")?;
     }
     loop {
-        has_vault = vault::exists();
-        let action = choose(
-            ui,
-            "Que voulez-vous faire ?  (↑↓ puis Entrée · Échap pour quitter)",
-            &main_menu(has_vault),
-        )?;
-        let action = match action {
+        let has_vault = vault::exists();
+        home(ui, has_vault);
+        let action = match choose(ui, "Menu", &main_menu(has_vault))? {
             Action::Quit => return Ok(()),
-            Action::More => match choose(ui, "Plus d'options", &more_menu(has_vault))? {
-                Action::Back | Action::Quit => continue,
-                other => other,
-            },
+            Action::More => {
+                home(ui, has_vault);
+                match choose(ui, "Plus d'options", &more_menu(has_vault))? {
+                    Action::Back | Action::Quit => continue,
+                    other => other,
+                }
+            }
             other => other,
         };
+        if !matches!(action, Action::CreateVault) {
+            ui.screen(title(action));
+        }
         report(ui, run_action(ui, action, has_vault));
+        ui.pause("Retour au menu")?;
     }
 }

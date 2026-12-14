@@ -128,7 +128,7 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
         match result {
             Ok(key) => return Ok(key),
             Err(CoreError::NoMatchingKey) => {
-                ui.warn("Ce fichier n'a pas été chiffré avec votre coffre.");
+                ui.warn("Ce fichier ne vient pas de votre coffre.");
             }
             Err(e) => return Err(e.into()),
         }
@@ -144,10 +144,10 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
         }
         if has(header, SlotKind::Password) {
             u.passwords
-                .push(Zeroizing::new(ui.secret("Mot de passe", None)?));
+                .push(Zeroizing::new(ui.secret("Mot de passe du fichier", None)?));
             prompted = true;
         } else if has(header, SlotKind::Recovery) {
-            ui.info("Ce fichier n'a pas de mot de passe : il s'ouvre avec la clé de récupération ou un fichier clé.");
+            ui.info("Ce fichier n'a pas de mot de passe : il s'ouvre avec vos 12 mots de secours.");
             u.add_recovery(prompt_recovery(ui)?);
         } else {
             return Err(CliError::usage(
@@ -171,7 +171,7 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
                 ui.warn(&format!("Mot de passe incorrect ({tries}/{MAX_TRIES})."));
                 u.passwords.clear();
                 u.passwords
-                    .push(Zeroizing::new(ui.secret("Mot de passe", None)?));
+                    .push(Zeroizing::new(ui.secret("Mot de passe du fichier", None)?));
                 tries += 1;
             }
             Err(e) => return Err(e.into()),

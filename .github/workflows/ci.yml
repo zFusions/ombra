@@ -101,9 +101,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: nightly
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: cargo-fuzz
+      # Compilé depuis les sources : le binaire précompilé ne suit pas les changements de nightly.
+      - name: Installation de cargo-fuzz
+        run: cargo install cargo-fuzz --locked
       - name: Fuzzing (2 min par cible, 30 min le lundi)
         working-directory: fuzz
         run: |
