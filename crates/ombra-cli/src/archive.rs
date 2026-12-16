@@ -112,6 +112,44 @@ pub fn plan(path: &Path) -> Result<Plan, CliError> {
     Ok(plan)
 }
 
+/// Ouvre un fichier de l'inventaire en refusant qu'il ait été remplacé entre-temps par un lien
+/// (ou autre chose qu'un fichier ordinaire) : sinon le contenu d'un autre fichier serait chiffré.
+fn open_regular(src: &Path) -> io::Result<File> {
+    let before = fs::symlink_metadata(src)?;
+    if !before.file_type().is_file() {
+        return Err(changed(src));
+    }
+    let f = File::open(src)?;
+    let after = f.metadata()?;
+    if !after.is_file() {
+        return Err(changed(src));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+            return Err(changed(src));
+        }
+    }
+    Ok(f)
+}
+
+fn changed(src: &Path) -> io::Error {
+    io::Error::other(format!(
+        "{} a changé pendant le chiffrement (remplacé par un lien ?) : opération annulée",
+        src.display()
+    ))
+}
+
+/// Dossier créé avec des droits réservés au propriétaire (Unix).
+fn create_private_dir_all(path: &Path) -> io::Result<()> {
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(path)
+}
+
 fn mtime_of(path: &Path) -> u64 {
     fs::metadata(path)
         .and_then(|m| m.modified())
@@ -182,7 +220,7 @@ fn build<W: Write>(plan: &Plan, out: W) -> io::Result<W> {
             h.set_size(0);
             b.append_data(&mut h, name, io::empty())?;
         } else {
-            let f = File::open(src)?;
+            let f = open_regular(src)?;
             let len = f.metadata()?.len();
             h.set_entry_type(EntryType::Regular);
             h.set_mode(0o644);
@@ -297,28 +335,29 @@ fn extract<R: Read>(reader: R, dest: &Path) -> io::Result<Extracted> {
         let target = dest.join(&rel);
         match entry.header().entry_type() {
             EntryType::Directory => {
-                fs::create_dir_all(&target)?;
+                create_private_dir_all(&target)?;
                 report.dirs += 1;
             }
             EntryType::Regular | EntryType::Continuous => {
                 if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
+                    create_private_dir_all(parent)?;
                 }
                 // create_new : une entrée en double ne peut pas écraser un fichier déjà extrait.
-                let mut f = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&target)
-                    .map_err(|e| {
-                        if e.kind() == io::ErrorKind::AlreadyExists {
-                            io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                format!("archive refusée : entrée en double « {} »", raw.display()),
-                            )
-                        } else {
-                            e
-                        }
-                    })?;
+                // Droits 0600 : le contenu déchiffré n'est lisible que par son propriétaire.
+                let mut opts = OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+                let mut f = opts.open(&target).map_err(|e| {
+                    if e.kind() == io::ErrorKind::AlreadyExists {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("archive refusée : entrée en double « {} »", raw.display()),
+                        )
+                    } else {
+                        e
+                    }
+                })?;
                 io::copy(&mut entry, &mut f)?;
                 if let Ok(secs) = entry.header().mtime() {
                     let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(secs));

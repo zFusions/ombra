@@ -16,6 +16,27 @@ pub type Secret = Zeroizing<String>;
 /// Longueur minimale, en plus du score zxcvbn.
 const MIN_LEN: usize = 12;
 
+/// Mots d'une phrase générée : 7 × log2(7776) ≈ 90 bits.
+pub const GENERATED_WORDS: u8 = 7;
+
+/// Forme Unicode canonique (NFC) d'un mot de passe : « é » saisi en un ou deux caractères
+/// (selon le clavier ou le système) donne les mêmes octets, donc la même clé.
+pub fn nfc(password: &str) -> Secret {
+    use unicode_normalization::UnicodeNormalization;
+    Zeroizing::new(password.nfc().collect())
+}
+
+/// Candidats à essayer à l'ouverture : forme NFC, puis la saisie brute si elle diffère
+/// (fichiers chiffrés avant la normalisation).
+pub fn variants(password: &str) -> Vec<Secret> {
+    let n = nfc(password);
+    if n.as_str() == password {
+        vec![n]
+    } else {
+        vec![n, Zeroizing::new(password.to_owned())]
+    }
+}
+
 /// Lit la première ligne d'un fichier secret.
 pub fn read_secret_file(path: &Path) -> Result<Secret, CliError> {
     let text = read_whole(path)?;
@@ -89,7 +110,9 @@ fn read_whole(path: &Path) -> Result<Secret, CliError> {
     use std::io::Read;
     let io_err = |e: &std::io::Error| CliError::io(&format!("lecture de {}", path.display()), e);
     let file = std::fs::File::open(path).map_err(|e| io_err(&e))?;
-    let mut bytes = Zeroizing::new(Vec::new());
+    // Capacité réservée d'avance : aucune réallocation ne laisse de copie non effacée.
+    let cap = usize::try_from(MAX_SECRET_FILE + 1).unwrap_or(usize::MAX);
+    let mut bytes = Zeroizing::new(Vec::with_capacity(cap));
     file.take(MAX_SECRET_FILE + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| io_err(&e))?;
@@ -117,13 +140,25 @@ pub struct Strength {
     pub reason: Option<&'static str>,
 }
 
-pub fn strength(password: &str) -> Strength {
-    let score = zxcvbn::zxcvbn(password, &["ombra"]).score() as u8;
-    let long_enough = password.chars().count() >= MIN_LEN;
-    let reason = if !long_enough {
+/// Seuil pour un fichier partagé, exposé à une attaque hors ligne sans limite de temps :
+/// ≈ 10^16 essais estimés par zxcvbn (≈ 53 bits), soit des millénaires-CPU avec Argon2id 1 Gio.
+const SHARE_MIN_GUESSES_LOG10: f64 = 16.0;
+const SHARE_MIN_LEN: usize = 16;
+
+pub fn strength(password: &str, purpose: PasswordFor) -> Strength {
+    let est = zxcvbn::zxcvbn(password, &["ombra"]);
+    let score = est.score() as u8;
+    let len = password.chars().count();
+    let reason = if len < MIN_LEN {
         Some("au moins 12 caractères sont requis")
     } else if score < 3 {
         Some("trop prévisible (mot courant, suite, date, répétition...)")
+    } else if purpose == PasswordFor::File
+        && (len < SHARE_MIN_LEN || est.guesses_log10() < SHARE_MIN_GUESSES_LOG10)
+    {
+        Some(
+            "trop faible pour un fichier partagé (au moins 16 caractères imprévisibles, ou faites-le générer)",
+        )
     } else {
         None
     };
@@ -143,8 +178,8 @@ fn strength_bar(score: u8) -> String {
 }
 
 /// Vérifie un mot de passe fourni par fichier (mode non interactif).
-pub fn ensure_strong(password: &str) -> Result<(), CliError> {
-    let s = strength(password);
+pub fn ensure_strong(password: &str, purpose: PasswordFor) -> Result<(), CliError> {
+    let s = strength(password, purpose);
     match s.reason {
         None => Ok(()),
         Some(reason) => Err(CliError::usage(
@@ -210,7 +245,7 @@ pub fn prompt_new_password(ui: &Ui, purpose: PasswordFor) -> Result<Secret, CliE
         )?
         .ok_or_else(CliError::interrupted)?;
     if choice == 0 {
-        let generated = generate_passphrase(6)?;
+        let generated = generate_passphrase(GENERATED_WORDS)?;
         let mut shown = ui.show_secret(
             title,
             &[
@@ -225,7 +260,7 @@ pub fn prompt_new_password(ui: &Ui, purpose: PasswordFor) -> Result<Secret, CliE
             if typed.trim() == generated.as_str() {
                 clear_screen_lines(shown);
                 ui.success("Mot de passe confirmé.");
-                return Ok(generated);
+                return Ok(nfc(&generated));
             }
             ui.warn("Différent. Les mots sont séparés par des tirets.");
             shown += 1;
@@ -233,10 +268,10 @@ pub fn prompt_new_password(ui: &Ui, purpose: PasswordFor) -> Result<Secret, CliE
     }
     loop {
         let pw = Zeroizing::new(ui.secret("Mot de passe", Some("Confirmez"))?);
-        let s = strength(&pw);
+        let s = strength(&pw, purpose);
         eprintln!("    {}", strength_bar(s.score));
         match s.reason {
-            None => return Ok(pw),
+            None => return Ok(nfc(&pw)),
             Some(reason) => ui.warn(&format!("Refusé : {reason}.")),
         }
     }
@@ -247,5 +282,28 @@ pub fn clear_screen_lines(n: usize) {
     let term = console::Term::stderr();
     if term.is_term() {
         let _ = term.clear_last_lines(n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn politique_de_partage() -> Result<(), CliError> {
+        // Mot de passe « humain » typique : accepté pour le coffre, refusé pour un partage.
+        assert!(
+            strength("Marseille2024!", PasswordFor::File)
+                .reason
+                .is_some()
+        );
+        let phrase = generate_passphrase(GENERATED_WORDS)?;
+        assert!(
+            strength(&phrase, PasswordFor::File).reason.is_none(),
+            "{}",
+            phrase.len()
+        );
+        assert!(strength("azerty", PasswordFor::Vault).reason.is_some());
+        Ok(())
     }
 }

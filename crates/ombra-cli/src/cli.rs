@@ -231,6 +231,10 @@ pub struct SealArgs {
     #[arg(long, value_name = "N", default_value_t = ombra_core::DEFAULT_CHUNK_LOG2,
           value_parser = clap::value_parser!(u8).range(16..=24))]
     pub chunk_log2: u8,
+    /// Donne au fichier chiffré un nom aléatoire : le nom d'origine (restauré au déchiffrement)
+    /// ne reste visible que dans la partie chiffrée. Recommandé avant de publier un fichier.
+    #[arg(long, conflicts_with = "output")]
+    pub hide_name: bool,
     /// Supprime l'original après vérification du fichier chiffré (confirmation demandée).
     #[arg(long)]
     pub delete_original: bool,
@@ -256,6 +260,7 @@ impl SealArgs {
             kdf: KdfProfile::Default,
             compress: false,
             chunk_log2: ombra_core::DEFAULT_CHUNK_LOG2,
+            hide_name: false,
             delete_original: false,
             dry_run: false,
             force: false,

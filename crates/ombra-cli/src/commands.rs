@@ -12,7 +12,7 @@ use crate::archive;
 use crate::cli::{InfoArgs, OpenArgs, SealArgs, VerifyArgs};
 use crate::config::Config;
 use crate::errors::{CliError, exit};
-use crate::fsops::{AtomicFile, Busy, Interruptible, exists};
+use crate::fsops::{self, AtomicFile, Busy, Interruptible, exists};
 use crate::keycmd;
 use crate::render::{Row, Tone};
 use crate::secrets::{self, Secret};
@@ -77,6 +77,23 @@ fn refuse_terminal_stdout(ui: &Ui) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Nom aléatoire (16 caractères base32, 80 bits) dans le dossier de `path`.
+fn hidden_sealed_name(path: &Path) -> Result<PathBuf, CliError> {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| CliError::with_hint("aléa système indisponible", "relancez ombra doctor"))?;
+    let name: String = bytes
+        .iter()
+        .filter_map(|b| ALPHABET.get(usize::from(b % 32)).copied().map(char::from))
+        .collect();
+    let abs = path
+        .canonicalize()
+        .map_err(|e| CliError::io(&format!("accès à {}", path.display()), &e))?;
+    let dir = abs.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+    Ok(dir.join(format!("{name}.{EXT}")))
+}
+
 fn default_sealed_name(path: &Path) -> Result<PathBuf, CliError> {
     let abs = path
         .canonicalize()
@@ -135,6 +152,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     };
     let output = match (&args.output, from_stdin) {
         (Some(o), _) => o.clone(),
+        (None, false) if args.hide_name => hidden_sealed_name(&args.path)?,
         (None, false) => default_sealed_name(&args.path)?,
         (None, true) => {
             return Err(CliError::usage(
@@ -271,8 +289,8 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         key_files.push(opened.profile);
         None
     } else if let Some(pf) = &args.password_file {
-        let p = secrets::read_secret_file(pf)?;
-        secrets::ensure_strong(&p)?;
+        let p = secrets::nfc(&secrets::read_secret_file(pf)?);
+        secrets::ensure_strong(&p, secrets::PasswordFor::File)?;
         Some(p)
     } else if args.no_password || !key_files.is_empty() {
         None
@@ -695,9 +713,20 @@ fn open_archive(
             ),
         ));
     }
+    let mut placed: Vec<&std::ffi::OsString> = Vec::new();
     for name in &report.top_level {
-        fs::rename(tmp.path().join(name), dest.join(name))
-            .map_err(|e| CliError::io(&format!("placement de {}", name.to_string_lossy()), &e))?;
+        if let Err(e) = fsops::move_no_clobber(&tmp.path().join(name), &dest.join(name)) {
+            // Tout ou rien : ce qui a déjà été placé retourne dans le dossier temporaire,
+            // supprimé ensuite avec lui.
+            for done in placed {
+                let _ = fs::rename(dest.join(done), tmp.path().join(done));
+            }
+            return Err(CliError::io(
+                &format!("placement de {}", name.to_string_lossy()),
+                &e,
+            ));
+        }
+        placed.push(name);
     }
     tmp.close()
         .map_err(|e| CliError::io("nettoyage du dossier temporaire", &e))?;

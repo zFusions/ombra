@@ -1196,3 +1196,134 @@ fn coffre_lie_a_l_appareil_inutilisable_ailleurs() {
         .assert()
         .success();
 }
+
+#[test]
+fn nom_masque_restaure_au_dechiffrement() {
+    let env = Env::new();
+    fs::write(env.p("Contrat-ClientX.pdf"), b"contenu confidentiel").unwrap();
+    env.cmd()
+        .args(["seal", "Contrat-ClientX.pdf", "--hide-name"])
+        .args([
+            "--password-file",
+            "mdp.txt",
+            "--no-recovery",
+            "--kdf",
+            "moderate",
+        ])
+        .assert()
+        .success();
+    let sealed: Vec<PathBuf> = fs::read_dir(env.dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "ombra"))
+        .collect();
+    assert_eq!(sealed.len(), 1);
+    let name = sealed[0]
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(!name.contains("Contrat"), "nom révélé : {name}");
+    assert_eq!(name.len(), 16 + ".ombra".len());
+    fs::create_dir(env.p("sortie")).unwrap();
+    env.cmd()
+        .arg("open")
+        .arg(&sealed[0])
+        .args(["-o", "sortie", "--password-file", "mdp.txt"])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read(env.p("sortie/Contrat-ClientX.pdf")).unwrap(),
+        b"contenu confidentiel"
+    );
+}
+
+#[test]
+fn partage_refuse_un_mot_de_passe_humain() {
+    let env = Env::new();
+    fs::write(env.p("a.txt"), b"x").unwrap();
+    fs::write(env.p("faible.txt"), "Marseille2024!\n").unwrap();
+    env.cmd()
+        .args([
+            "seal",
+            "a.txt",
+            "--password-file",
+            "faible.txt",
+            "--no-recovery",
+        ])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("fichier partagé"));
+    assert!(!env.p("a.txt.ombra").exists());
+}
+
+#[test]
+fn mot_de_passe_normalise_nfc() {
+    let env = Env::new();
+    fs::write(env.p("a.txt"), b"accent").unwrap();
+    // « é » décomposé (e + accent combinant) au chiffrement, composé à l'ouverture.
+    let decomposed = "cle\u{301}-orbite-sentier-pivoine-glacier-mardi-lampe";
+    let composed = "cl\u{e9}-orbite-sentier-pivoine-glacier-mardi-lampe";
+    fs::write(env.p("d.txt"), format!("{decomposed}\n")).unwrap();
+    fs::write(env.p("c.txt"), format!("{composed}\n")).unwrap();
+    env.cmd()
+        .args([
+            "seal",
+            "a.txt",
+            "--password-file",
+            "d.txt",
+            "--no-recovery",
+            "--kdf",
+            "moderate",
+        ])
+        .assert()
+        .success();
+    fs::create_dir(env.p("sortie")).unwrap();
+    env.cmd()
+        .args([
+            "open",
+            "a.txt.ombra",
+            "-o",
+            "sortie",
+            "--password-file",
+            "c.txt",
+        ])
+        .assert()
+        .success();
+    assert_eq!(fs::read(env.p("sortie/a.txt")).unwrap(), b"accent");
+}
+
+#[test]
+fn coffre_substitue_refuse_avant_argon2() {
+    let _g = vault_guard();
+    let env = Env::new();
+    install_vault(&env);
+    // Un « coffre » chiffré par l'attaquant avec d'autres paramètres Argon2 est rejeté d'emblée.
+    let fake = env.p("faux.txt");
+    fs::write(&fake, b"# Coffre ombra v1. SECRET.\n").unwrap();
+    env.cmd()
+        .args([
+            "seal",
+            "faux.txt",
+            "-o",
+            "config/coffre.ombra",
+            "--force",
+            "-y",
+            "--no-vault",
+        ])
+        .args([
+            "--password-file",
+            "mdp.txt",
+            "--no-recovery",
+            "--kdf",
+            "moderate",
+        ])
+        .assert()
+        .success();
+    fs::write(env.p("a.txt"), b"x").unwrap();
+    env.cmd()
+        .args(["seal", "a.txt", "--vault-password-file", "mdp.txt"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("contenu du coffre invalide"));
+}

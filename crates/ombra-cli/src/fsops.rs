@@ -134,7 +134,45 @@ impl AtomicFile {
             self.tmp.persist_noclobber(&dest)
         };
         res.map(|_| ())
-            .map_err(|e| CliError::io(&format!("écriture de {}", dest.display()), &e.error))
+            .map_err(|e| CliError::io(&format!("écriture de {}", dest.display()), &e.error))?;
+        sync_parent(&dest);
+        Ok(())
+    }
+}
+
+/// Unix : synchronise le dossier parent pour que le renommage survive à une coupure de courant.
+/// (Windows : NTFS journalise déjà le renommage.) Best effort : le fichier est déjà en place.
+fn sync_parent(path: &Path) {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Ok(d) = File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Déplace `src` vers `dst` sans jamais écraser ce qui existe à `dst`, même si cela apparaît
+/// après une vérification (pas de fenêtre entre contrôle et renommage).
+pub fn move_no_clobber(src: &Path, dst: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(src)?;
+    if meta.is_dir() {
+        // Unix : rename() remplacerait un dossier vide existant ; on réserve d'abord le nom
+        // (create_dir échoue s'il existe), puis on remplace notre propre dossier vide.
+        #[cfg(unix)]
+        std::fs::create_dir(dst)?;
+        // Windows : rename() échoue toujours si un dossier existe déjà à `dst`.
+        let res = std::fs::rename(src, dst);
+        #[cfg(unix)]
+        if res.is_err() {
+            let _ = std::fs::remove_dir(dst);
+        }
+        res
+    } else {
+        // Un lien dur échoue si `dst` existe : réservation et placement en une seule opération.
+        std::fs::hard_link(src, dst)?;
+        std::fs::remove_file(src)
     }
 }
 

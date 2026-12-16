@@ -31,9 +31,13 @@ walkdir = "2"
 zeroize = "1"
 zstd = "0.14"
 zxcvbn = "3"
+unicode-normalization = "0.1"
 keyring-core = "1"
 
 # Trousseau du système : magasins natifs uniquement (pas de pile zbus, non maintenue).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "1"
 

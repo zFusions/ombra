@@ -89,6 +89,7 @@ ombra doctor                   # vérifie votre environnement
 | Commande | Rôle |
 |---|---|
 | `ombra seal CHEMIN [-o SORTIE]` | chiffre un fichier, un dossier, ou l'entrée standard (`-`) |
+| `ombra seal CHEMIN --no-vault --hide-name --kdf paranoid` | fichier à partager : mot de passe dédié, nom aléatoire, Argon2id 1 Gio |
 | `ombra open FICHIER [-o DEST]` | déchiffre et vérifie |
 | `ombra info FICHIER` | métadonnées publiques |
 | `ombra verify FICHIER [--quick]` | vérification complète (clé requise) ou structurelle |

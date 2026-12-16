@@ -63,6 +63,9 @@ m_kib (4) || t (4) || p (1) || salt (16) || nonce (24) || wrapped (48)
 KEK = Argon2id v1.3 (password, salt, m_kib, t, p, sortie 32 octets)
 ```
 
+`password` est l'encodage UTF-8 du mot de passe **normalisé en Unicode NFC**. À l'ouverture,
+l'outil essaie aussi la saisie brute si elle diffère de sa forme NFC (fichiers antérieurs).
+
 Bornes acceptées (à l'écriture comme à la lecture) : `19456 <= m_kib <= 4194304`,
 `2 <= t <= 64`, `1 <= p <= 16` et `m_kib >= 8 * p`. Un mot de passe vide est refusé.
 Profils de l'outil : modéré (65536, 3, 4), défaut (262144, 3, 4), paranoïaque (1048576, 4, 4).
@@ -178,7 +181,9 @@ Le coffre n'introduit aucune primitive nouvelle : il réutilise le format v1.
 - **Fichier `coffre.ombra`** (à côté de `config.toml`) : un fichier ombra v1 ordinaire dont le
   contenu est la clé personnelle (`OMK1-...`) **et** la clé publique de récupération (`OMP1-...`),
   donc authentifiée : en mode coffre, ombra ne lit jamais la clé de récupération dans
-  `config.toml`. Un seul emplacement mot de passe, Argon2id **1 Gio, 4 passes**.
+  `config.toml`. Un seul emplacement mot de passe, Argon2id **1 Gio, 4 passes** : tout autre
+  en-tête est rejeté avant le moindre calcul Argon2 (un coffre substitué ne peut pas imposer un
+  coût démesuré).
   Les 12 mots ne sont jamais écrits sur le disque.
 - **Liaison à l'appareil** (par défaut) : un secret aléatoire de 256 bits est confié au trousseau
   du système (Gestionnaire d'identification Windows / DPAPI, Trousseau macOS, Secret Service),
@@ -186,6 +191,8 @@ Le coffre n'introduit aucune primitive nouvelle : il réutilise le format v1.
   `SHA-256("ombra/v1/vault-id" ‖ OMP1-...)`. Le secret passé à Argon2id est
   `HMAC-SHA256(secret d'appareil, "ombra/v1/vault-password" ‖ mot de passe)`. Si le trousseau
   est indisponible, ombra refuse, sauf choix explicite (`--no-device-binding` ou confirmation).
+  Lors d'une installation ou d'une restauration, le nouveau secret n'est enregistré qu'une fois
+  le nouveau coffre écrit et synchronisé sur disque, juste avant qu'il ne remplace l'ancien.
 - **Conséquences** : un fichier `.ombra` volé seul est protégé par 256 bits aléatoires. Une
   copie de `coffre.ombra` emportée sur une autre machine est inattaquable sans le secret
   d'appareil, même avec un mot de passe faible. Changer le mot de passe ne réécrit que

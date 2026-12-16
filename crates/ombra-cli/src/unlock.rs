@@ -105,7 +105,8 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
         u.key_files.push(secrets::load_key_file(path)?);
     }
     if let Some(path) = &args.password_file {
-        u.passwords.push(secrets::read_secret_file(path)?);
+        u.passwords
+            .extend(secrets::variants(&secrets::read_secret_file(path)?));
     }
     if let Some(path) = &args.recovery_file {
         u.add_recovery(secrets::load_recovery_file(path)?);
@@ -143,8 +144,8 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
             ));
         }
         if has(header, SlotKind::Password) {
-            u.passwords
-                .push(Zeroizing::new(ui.secret("Mot de passe du fichier", None)?));
+            let typed = Zeroizing::new(ui.secret("Mot de passe du fichier", None)?);
+            u.passwords.extend(secrets::variants(&typed));
             prompted = true;
         } else if has(header, SlotKind::Recovery) {
             ui.info("Ce fichier n'a pas de mot de passe : il s'ouvre avec vos 12 mots de secours.");
@@ -170,8 +171,8 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
             Err(CoreError::NoMatchingKey) if prompted && tries < MAX_TRIES => {
                 ui.warn(&format!("Mot de passe incorrect ({tries}/{MAX_TRIES})."));
                 u.passwords.clear();
-                u.passwords
-                    .push(Zeroizing::new(ui.secret("Mot de passe du fichier", None)?));
+                let typed = Zeroizing::new(ui.secret("Mot de passe du fichier", None)?);
+                u.passwords.extend(secrets::variants(&typed));
                 tries += 1;
             }
             Err(e) => return Err(e.into()),

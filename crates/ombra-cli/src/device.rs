@@ -70,15 +70,25 @@ pub fn available() -> bool {
     ok
 }
 
-/// Crée (ou remplace) le secret d'appareil du coffre.
-pub fn create(fingerprint: &str) -> Result<Zeroizing<[u8; 32]>, CliError> {
+/// Tire un nouveau secret d'appareil (pas encore enregistré).
+pub fn generate() -> Result<Zeroizing<[u8; 32]>, CliError> {
     let mut secret = Zeroizing::new([0u8; 32]);
     getrandom::fill(secret.as_mut())
         .map_err(|_| CliError::with_hint("aléa système indisponible", "relancez ombra doctor"))?;
-    entry(fingerprint)?
-        .set_secret(secret.as_ref())
-        .map_err(unavailable)?;
     Ok(secret)
+}
+
+/// Enregistre (ou remplace) le secret d'appareil du coffre.
+pub fn store_secret(fingerprint: &str, secret: &[u8; 32]) -> Result<(), CliError> {
+    entry(fingerprint)?.set_secret(secret).map_err(unavailable)
+}
+
+/// Supprime le secret d'un ancien coffre. Absent : rien à faire.
+pub fn remove(fingerprint: &str) -> Result<(), CliError> {
+    match entry(fingerprint)?.delete_credential() {
+        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+        Err(e) => Err(unavailable(e)),
+    }
 }
 
 /// Relit le secret d'appareil. Erreur explicite s'il a disparu.

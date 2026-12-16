@@ -75,7 +75,29 @@ fn dispatch(ui: &Ui, command: Option<Command>) -> Result<(), CliError> {
     }
 }
 
+/// Empêche qu'un plantage écrive la mémoire du processus (clés, mots de passe) sur le disque.
+/// Unix : limite de vidage mémoire à 0 ; Linux : processus non « dumpable » (bloque aussi
+/// ptrace par un autre processus du même utilisateur). Best effort : un échec ne bloque pas.
+/// Windows : WER n'écrit pas de vidage complet local sans configuration explicite.
+fn harden_process() {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, Rlimit, setrlimit};
+        let _ = setrlimit(
+            Resource::Core,
+            Rlimit {
+                current: Some(0),
+                maximum: Some(0),
+            },
+        );
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let _ =
+            rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
+    }
+}
+
 fn main() -> ExitCode {
+    harden_process();
     let matches = match cli::command().try_get_matches() {
         Ok(m) => m,
         Err(e) => {

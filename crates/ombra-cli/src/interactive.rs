@@ -5,7 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::cli::{InfoArgs, KeyCommand, OpenArgs, SealArgs, UnlockArgs, VaultCommand, VerifyArgs};
+use crate::cli::{
+    InfoArgs, KdfProfile, KeyCommand, OpenArgs, SealArgs, UnlockArgs, VaultCommand, VerifyArgs,
+};
 use crate::commands;
 use crate::doctor;
 use crate::errors::CliError;
@@ -168,7 +170,12 @@ fn seal(ui: &Ui, has_vault: bool) -> Result<(), CliError> {
         let Some(how) = how else {
             return Ok(());
         };
-        args.no_vault = how == 1;
+        if how == 1 {
+            // Fichier destiné à circuler : nom d'origine masqué et dérivation maximale.
+            args.no_vault = true;
+            args.hide_name = true;
+            args.kdf = KdfProfile::Paranoid;
+        }
     }
     commands::seal(ui, &args)
 }

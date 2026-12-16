@@ -15,8 +15,8 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use ombra_core::{
-    Argon2Params, Error as CoreError, Identity, KeyFile, Recipient, RecoveryPhrase,
-    RecoveryPublicKey, SealOptions,
+    Argon2Params, Error as CoreError, Header, Identity, KeyFile, Recipient, RecoveryPhrase,
+    RecoveryPublicKey, SealOptions, Slot,
 };
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -88,6 +88,7 @@ pub fn binding() -> Result<Binding, CliError> {
 
 /// Secret donné à Argon2id pour le coffre actuel.
 fn kdf_input(password: &[u8]) -> Result<Zeroizing<Vec<u8>>, CliError> {
+    // Appelée avec un mot de passe déjà normalisé (NFC) ou, à l'ouverture, une variante brute.
     let config = Config::load()?;
     if config.vault_device_bound == Some(true) {
         let fp = config.vault_fingerprint.ok_or_else(|| {
@@ -142,8 +143,14 @@ fn parse(text: &str) -> Result<Opened, CliError> {
     }
 }
 
-/// Écrit (ou remplace) le coffre, de façon atomique.
-fn write(opened: &Opened, kdf_secret: &[u8]) -> Result<PathBuf, CliError> {
+/// Écrit (ou remplace) le coffre, de façon atomique. `before_commit` s'exécute une fois le
+/// nouveau coffre entièrement écrit et synchronisé, juste avant qu'il ne remplace l'ancien :
+/// s'il échoue, l'ancien coffre reste intact.
+fn write(
+    opened: &Opened,
+    kdf_secret: &[u8],
+    before_commit: impl FnOnce() -> Result<(), CliError>,
+) -> Result<PathBuf, CliError> {
     let p = path()?;
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir)
@@ -166,6 +173,7 @@ fn write(opened: &Opened, kdf_secret: &[u8]) -> Result<PathBuf, CliError> {
         w.flush()
             .map_err(|e| CliError::io("écriture du coffre", &e))?;
     }
+    before_commit()?;
     file.commit(true)?;
     Ok(p)
 }
@@ -179,11 +187,20 @@ fn read(kdf_secret: &[u8]) -> Result<Opened, CliError> {
     if len > MAX_VAULT_SIZE {
         return Err(invalid());
     }
+    // Un coffre a exactement la forme écrite par `write` : un seul accès par mot de passe, aux
+    // paramètres du coffre. Un fichier substitué n'impose donc jamais un Argon2 démesuré.
+    let mut reader = BufReader::new(f);
+    let header = Header::read(&mut reader).map_err(|_| invalid())?;
+    match header.slots() {
+        [Slot::Password { params, .. }] if *params == VAULT_KDF => {}
+        _ => return Err(invalid()),
+    }
+    let mut reader = std::io::Cursor::new(header.to_bytes()).chain(reader);
     // Capacité réservée d'avance : aucune réallocation ne laisse de copie non effacée.
     let mut out = Zeroizing::new(Vec::with_capacity(4096));
     ombra_core::open(
         &[Identity::Password(kdf_secret)],
-        &mut BufReader::new(f).take(MAX_VAULT_SIZE),
+        &mut (&mut reader).take(MAX_VAULT_SIZE),
         &mut *out,
         &mut |_| {},
     )?;
@@ -237,6 +254,15 @@ pub fn unlock(ui: &Ui, password_file: Option<&Path>) -> Result<Opened, CliError>
 }
 
 fn attempt(ui: &Ui, password: &str) -> Result<Option<Opened>, CliError> {
+    for candidate in secrets::variants(password) {
+        if let Some(o) = attempt_one(ui, &candidate)? {
+            return Ok(Some(o));
+        }
+    }
+    Ok(None)
+}
+
+fn attempt_one(ui: &Ui, password: &str) -> Result<Option<Opened>, CliError> {
     let secret = kdf_input(password.as_bytes())?;
     let spinner = ui.spinner("Ouverture du coffre (Argon2id 1 Gio)…");
     let res = read(&secret);
@@ -260,12 +286,28 @@ pub fn install(
         recovery: phrase.recovery_secret()?.public_key(),
     };
     let fp = fingerprint(&opened.recovery);
-    let kdf_secret = match binding {
-        Binding::Device => device::combine(&*device::create(&fp)?, password.as_bytes())?,
-        Binding::PasswordOnly => Zeroizing::new(password.as_bytes().to_vec()),
+    let device_secret = match binding {
+        Binding::Device => Some(device::generate()?),
+        Binding::PasswordOnly => None,
     };
-    let p = write(&opened, &kdf_secret)?;
+    let password = secrets::nfc(password);
+    let kdf_secret = match &device_secret {
+        Some(d) => device::combine(d, password.as_bytes())?,
+        None => Zeroizing::new(password.as_bytes().to_vec()),
+    };
+    // Le secret d'appareil n'est enregistré qu'une fois le nouveau coffre écrit sur disque :
+    // une interruption avant ce point laisse l'ancien coffre et son secret intacts.
+    let p = write(&opened, &kdf_secret, || match &device_secret {
+        Some(d) => device::store_secret(&fp, d),
+        None => Ok(()),
+    })?;
     let mut config = Config::load()?;
+    // Ancien coffre remplacé par d'autres 12 mots : son secret d'appareil ne sert plus.
+    if let Some(old) = config.vault_fingerprint.as_ref().filter(|old| **old != fp)
+        && config.vault_device_bound == Some(true)
+    {
+        let _ = device::remove(old);
+    }
     config.vault_fingerprint = Some(fp);
     config.vault_device_bound = Some(binding == Binding::Device);
     config.save()?;
@@ -285,8 +327,8 @@ pub fn matches_config(phrase: &RecoveryPhrase) -> Result<Option<bool>, CliError>
 
 /// Change le mot de passe du coffre (clé personnelle et liaison à l'appareil inchangées).
 pub fn change_password(opened: &Opened, password: &Secret) -> Result<PathBuf, CliError> {
-    let secret = kdf_input(password.as_bytes())?;
-    write(opened, &secret)
+    let secret = kdf_input(secrets::nfc(password).as_bytes())?;
+    write(opened, &secret, || Ok(()))
 }
 
 /// Lit 12 mots depuis un fichier (lignes `#` ignorées).
@@ -330,7 +372,7 @@ pub fn new_password(ui: &Ui, password_file: Option<&Path>) -> Result<Secret, Cli
     match password_file {
         Some(p) => {
             let pw = secrets::read_secret_file(p)?;
-            secrets::ensure_strong(&pw)?;
+            secrets::ensure_strong(&pw, secrets::PasswordFor::Vault)?;
             Ok(pw)
         }
         None if ui.interactive() => secrets::prompt_new_password(ui, secrets::PasswordFor::Vault),

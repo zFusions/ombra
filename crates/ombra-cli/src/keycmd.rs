@@ -288,8 +288,8 @@ fn recover(ui: &Ui, args: &RecoverArgs<'_>) -> Result<(), CliError> {
         .collect::<Result<_, _>>()?;
     let password = match args.password_file {
         Some(p) => {
-            let pw = secrets::read_secret_file(p)?;
-            secrets::ensure_strong(&pw)?;
+            let pw = secrets::nfc(&secrets::read_secret_file(p)?);
+            secrets::ensure_strong(&pw, secrets::PasswordFor::File)?;
             pw
         }
         None => secrets::prompt_new_password(ui, secrets::PasswordFor::File)?,

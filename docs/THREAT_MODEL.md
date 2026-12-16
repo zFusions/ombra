@@ -34,10 +34,17 @@ Il s'applique au format v1 (`docs/FORMAT.md`) et à la version 0.1 de l'outil.
   fichier. Sans l'une des méthodes d'accès, l'attaque directe est hors de portée.
 - Le mot de passe est protégé par Argon2id (256 Mio, 3 passes par défaut), coûteux en mémoire pour
   ralentir les attaques par GPU et ASIC. **La sécurité dépend alors de la force du mot de passe** :
-  ombra refuse les mots de passe faibles (moins de 12 caractères ou score zxcvbn inférieur à 3) et
-  propose une phrase de passe de 7 mots (environ 90 bits).
+  ombra refuse les mots de passe faibles (moins de 12 caractères ou score zxcvbn inférieur à 3).
+  Pour un fichier partagé, exposé sans limite de temps à une attaque hors ligne, l'exigence monte
+  à 16 caractères et environ 10^16 essais estimés par zxcvbn ; le partage depuis le menu utilise
+  Argon2id 1 Gio. La phrase générée compte 7 mots (environ 90 bits).
+- Les mots de passe sont normalisés en Unicode NFC : un même mot de passe accentué donne la même
+  clé quel que soit le clavier ou le système.
 - La clé de récupération et le fichier clé ont 256 bits d'entropie : pas d'attaque par force brute.
-- Les noms de fichiers, l'arborescence et les dates sont dans la partie chiffrée.
+- Les noms de fichiers, l'arborescence et les dates sont dans la partie chiffrée. Le **nom du
+  fichier `.ombra` lui-même** reste visible : par défaut il reprend le nom d'origine
+  (`Contrat.pdf.ombra`). Avec `--hide-name` (automatique pour un partage depuis le menu), il est
+  aléatoire et le nom d'origine n'existe plus que dans la partie chiffrée.
 
 ### Intégrité (contre A2)
 
@@ -62,10 +69,10 @@ double, caractères interdits sous Windows, noms réservés (`CON`, `NUL`, `COM1
 | Limite | Explication | Que faire |
 |---|---|---|
 | Machine compromise (A5, A6) | un logiciel espion voit le mot de passe et les données en clair | maintenir le système à jour, antivirus, ne pas déchiffrer sur une machine douteuse |
-| Mémoire vive, swap, hibernation | ombra efface ses secrets (`zeroize`), mais le système peut avoir copié des pages sur disque, et les bibliothèques de saisie peuvent garder des copies temporaires | chiffrer le disque entier (BitLocker, FileVault, LUKS) |
+| Mémoire vive, swap, hibernation | ombra efface ses secrets (`zeroize`) et interdit les vidages mémoire en cas de plantage (Unix : limite à 0 ; Linux : processus non « dumpable »), mais le système peut avoir copié des pages sur disque, et les bibliothèques de saisie peuvent garder des copies temporaires | chiffrer le disque entier (BitLocker, FileVault, LUKS) |
 | Effacement de l'original | `--delete-original` fait une suppression simple. Sur SSD, clé USB, système de fichiers journalisé ou copy-on-write, **aucun outil ne peut garantir** l'effacement physique | chiffrer le disque entier dès le départ |
 | Fichiers temporaires en clair | `open` écrit le contenu déchiffré dans un fichier temporaire à côté de la destination ; en cas d'échec il est supprimé, sans effacement physique | déchiffrer sur un disque chiffré |
-| Taille | la taille du contenu est visible à quelques octets près ; avec `--compress`, la taille compressée peut donner des indices sur le contenu | ne pas compresser des données sensibles à cette fuite |
+| Taille | la taille du contenu est visible : à l'octet près pour un flux brut, à 512 octets près pour un fichier ou dossier (archive) ; avec `--compress`, la taille compressée peut donner des indices sur le contenu | ne pas compresser des données sensibles à cette fuite |
 | Nombre de méthodes d'accès | `info` montre les types d'accès (mot de passe, récupération, fichier clé) et les paramètres Argon2 | sans conséquence pour la confidentialité |
 | `verify --quick` | contrôle une somme SHA-256 non secrète : détecte la corruption accidentelle, **pas** une modification volontaire | utiliser `verify` sans `--quick` |
 | `key recover` | change les méthodes d'accès mais garde la clé de contenu : une **ancienne copie** du fichier s'ouvre encore avec l'ancien mot de passe | si un mot de passe est compromis, déchiffrer puis rechiffrer entièrement |
