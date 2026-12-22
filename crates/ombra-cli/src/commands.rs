@@ -4,7 +4,9 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
-use ombra_core::{FileKey, Flags, Header, Identity, KeyFile, Recipient, SealOptions, SlotKind};
+use ombra_core::{
+    FileKey, Flags, Header, Identity, KeyFile, Recipient, RecoveryPublicKey, SealOptions, SlotKind,
+};
 
 use serde_json::json;
 
@@ -31,6 +33,7 @@ fn methods_label(methods: &[&str]) -> String {
             "recovery" if vault => "vos 12 mots",
             "recovery" => "clé de récupération",
             "vault" => "votre coffre",
+            "address" => "adresse ombra",
             _ => "fichier clé",
         })
         .collect::<Vec<_>>()
@@ -118,10 +121,20 @@ fn kind_name(kind: SlotKind) -> &'static str {
     }
 }
 
+/// Relit l'adresse ombra d'un destinataire (`OMA1-...`).
+pub fn parse_address(text: &str) -> Result<RecoveryPublicKey, CliError> {
+    RecoveryPublicKey::from_address(text).map_err(|e| {
+        CliError::usage(
+            format!("adresse ombra invalide : {e}"),
+            "elle commence par OMA1- ; le destinataire l'obtient avec « Mon adresse » (ou ombra address)",
+        )
+    })
+}
+
 fn kind_label(kind: SlotKind) -> &'static str {
     match kind {
         SlotKind::Password => "mot de passe",
-        SlotKind::Recovery => "secours (12 mots)",
+        SlotKind::Recovery => "secours (12 mots) ou adresse ombra",
         SlotKind::KeyFile => "coffre ou fichier clé",
     }
 }
@@ -194,14 +207,39 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         .iter()
         .map(|p| secrets::load_key_file(p))
         .collect::<Result<_, _>>()?;
+    let addresses: Vec<RecoveryPublicKey> = args
+        .to
+        .iter()
+        .map(|a| parse_address(a))
+        .collect::<Result<_, _>>()?;
     // Coffre configuré, même si coffre.ombra a disparu : dans ce cas `vault::unlock` échoue et
     // propose la restauration, au lieu de se rabattre sur config.toml.
     let has_vault = vault::exists() || config.vault_fingerprint.is_some();
     // Sans mot de passe dédié, le coffre personnel protège le fichier ; `-k` s'y ajoute.
     let use_vault =
         has_vault && !args.no_vault && args.password_file.is_none() && !args.no_password;
-    let with_password =
-        !use_vault && (args.password_file.is_some() || (!args.no_password && key_files.is_empty()));
+    let with_password = !use_vault
+        && (args.password_file.is_some()
+            || (!args.no_password && key_files.is_empty() && addresses.is_empty()));
+    if args.delete_original && !use_vault && !with_password && key_files.is_empty() {
+        return Err(CliError::usage(
+            "--delete-original est refusé : seul le destinataire pourrait rouvrir ce fichier",
+            "gardez l'original, ou ajoutez votre propre accès (sans --no-vault, ou avec -k)",
+        ));
+    }
+    let mut protection: Vec<String> = Vec::new();
+    if use_vault {
+        protection.push("votre coffre".into());
+    }
+    if with_password {
+        protection.push(format!("mot de passe (Argon2id {})", args.kdf.label()));
+    }
+    if !key_files.is_empty() {
+        protection.push(format!("{} fichier(s) clé", key_files.len()));
+    }
+    if !addresses.is_empty() {
+        protection.push(format!("{} adresse(s) ombra", addresses.len()));
+    }
     // Avec un coffre, config.toml n'est jamais une source de clé de récupération (il pourrait
     // être falsifié) : en mode coffre elle vient du coffre, en partage il n'y en a pas.
     if has_vault {
@@ -216,10 +254,13 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
             &output,
             recovery.is_some() || (use_vault && !args.no_recovery),
             use_vault,
-            with_password,
+            &protection,
         );
     }
 
+    if args.compress {
+        protection.push("compression zstd".into());
+    }
     ui.card(
         "À chiffrer",
         Tone::Accent,
@@ -247,31 +288,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
                     output.display().to_string()
                 },
             ),
-            Row::kv(
-                "Protection",
-                format!(
-                    "{}{}{}",
-                    if use_vault {
-                        "votre coffre".to_string()
-                    } else if !with_password {
-                        "fichier clé".to_string()
-                    } else if has_vault && key_files.is_empty() {
-                        "mot de passe du fichier (pour le partager)".to_string()
-                    } else {
-                        format!("mot de passe · Argon2id {}", args.kdf.label())
-                    },
-                    if key_files.is_empty() || !(use_vault || with_password) {
-                        ""
-                    } else {
-                        " · fichier clé"
-                    },
-                    if args.compress {
-                        " · compression zstd"
-                    } else {
-                        ""
-                    }
-                ),
-            ),
+            Row::kv("Protection", protection.join(" · ")),
         ],
     );
 
@@ -305,9 +322,9 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         let opened = vault::unlock(ui, args.vault_password_file.as_deref())?;
         // La clé de récupération vient du coffre authentifié, jamais de config.toml.
         if !args.no_recovery {
-            recovery = Some(opened.recovery);
+            recovery = Some(opened.recovery.clone());
         }
-        key_files.push(opened.profile);
+        key_files.push(opened.profile.clone());
         None
     } else if let Some(pf) = &args.password_file {
         let p = secrets::nfc(&secrets::read_secret_file(pf)?);
@@ -343,6 +360,10 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         methods.push("vault");
     }
     recipients.extend(key_files.iter().map(Recipient::KeyFile));
+    for address in &addresses {
+        methods.push("address");
+        recipients.push(Recipient::Recovery(address));
+    }
     if recipients.is_empty() {
         return Err(CliError::usage(
             "aucune méthode d'accès : le fichier serait impossible à ouvrir",
@@ -484,6 +505,16 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
             ],
         );
     }
+    if !addresses.is_empty() && !to_stdout {
+        ui.card(
+            "Pour l'envoyer",
+            Tone::Accent,
+            &[
+                Row::text("Envoyez le fichier .ombra. Aucun mot de passe à transmettre : le coffre du destinataire l'ouvre."),
+                Row::text("Avant tout envoi sensible, vérifiez avec lui (appel, de vive voix) que l'adresse est bien la sienne."),
+            ],
+        );
+    }
     for s in &skipped {
         ui.warn(&format!("Ignoré (lien ou fichier spécial) : {s}"));
     }
@@ -515,35 +546,17 @@ fn seal_dry_run(
     output: &Path,
     recovery: bool,
     use_vault: bool,
-    with_password: bool,
+    protection: &[String],
 ) -> Result<(), CliError> {
-    let key_files = args.key_files.len();
-    let access = if use_vault {
-        format!(
-            "votre coffre{}{}",
-            if recovery { " + vos 12 mots" } else { "" },
-            if key_files > 0 {
-                format!(" + {key_files} fichier(s) clé")
-            } else {
-                String::new()
-            }
-        )
-    } else {
-        format!(
-            "{}{}{}",
-            if with_password { "mot de passe " } else { "" },
-            if key_files > 0 {
-                format!("+ {key_files} fichier(s) clé ")
-            } else {
-                String::new()
-            },
-            if recovery {
-                "+ clé de récupération"
-            } else {
-                "(pas de clé de récupération)"
-            }
-        )
-    };
+    let access = format!(
+        "{}{}",
+        protection.join(" + "),
+        match (recovery, use_vault) {
+            (true, true) => " + vos 12 mots",
+            (true, false) => " + clé de récupération",
+            (false, _) => " (pas de clé de récupération)",
+        }
+    );
     ui.card(
         "Simulation (--dry-run) : rien ne sera écrit",
         Tone::Muted,

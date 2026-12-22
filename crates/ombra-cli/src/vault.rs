@@ -10,13 +10,15 @@
 //! Le secret d'appareil vit dans le trousseau du système (voir `device`). Les 12 mots ne sont
 //! jamais enregistrés.
 
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use ombra_core::{
     Argon2Params, Error as CoreError, Header, Identity, KeyFile, Recipient, RecoveryPhrase,
-    RecoveryPublicKey, SealOptions, Slot,
+    RecoveryPublicKey, RecoverySecret, SealOptions, Slot,
 };
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -55,9 +57,20 @@ impl Opened {
             .collect()
     }
 
+    /// Secrets des adresses de partage de ce coffre, l'actuelle d'abord.
+    pub fn address_secrets(&self) -> Result<Vec<RecoverySecret>, CliError> {
+        std::iter::once(&self.profile)
+            .chain(&self.previous)
+            .map(|k| k.address_secret().map_err(CliError::core))
+            .collect()
+    }
+
     /// Clés à garder quand ce coffre passe à de nouveaux 12 mots.
-    pub fn into_previous(self) -> Vec<KeyFile> {
-        std::iter::once(self.profile).chain(self.previous).collect()
+    pub fn to_previous(&self) -> Vec<KeyFile> {
+        std::iter::once(&self.profile)
+            .chain(&self.previous)
+            .cloned()
+            .collect()
     }
 }
 
@@ -260,8 +273,43 @@ fn wrong_password() -> CliError {
     )
 }
 
+thread_local! {
+    /// (lot en cours, coffre gardé une fois ouvert).
+    static BATCH: RefCell<(bool, Option<Rc<Opened>>)> = const { RefCell::new((false, None)) };
+}
+
+/// Tant que ce garde existe, le mot de passe du coffre n'est demandé qu'une fois. Les clés sont
+/// effacées de la mémoire à la fin du lot.
+pub struct Batch(());
+
+impl Batch {
+    pub fn start() -> Self {
+        BATCH.set((true, None));
+        Self(())
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        BATCH.set((false, None));
+    }
+}
+
 /// Ouvre le coffre : mot de passe lu dans un fichier, ou demandé (3 essais).
-pub fn unlock(ui: &Ui, password_file: Option<&Path>) -> Result<Opened, CliError> {
+pub fn unlock(ui: &Ui, password_file: Option<&Path>) -> Result<Rc<Opened>, CliError> {
+    if let Some(opened) = BATCH.with_borrow(|b| b.1.clone()) {
+        return Ok(opened);
+    }
+    let opened = Rc::new(ask_and_open(ui, password_file)?);
+    BATCH.with_borrow_mut(|b| {
+        if b.0 {
+            b.1 = Some(Rc::clone(&opened));
+        }
+    });
+    Ok(opened)
+}
+
+fn ask_and_open(ui: &Ui, password_file: Option<&Path>) -> Result<Opened, CliError> {
     if !exists() {
         if configured() {
             return Err(CliError::with_hint(
@@ -470,7 +518,7 @@ mod tests {
         let encoded = |o: &Opened| o.profile.to_encoded().to_string();
         let first = opened(Vec::new())?;
         let first_key = encoded(&first);
-        let second = opened(first.into_previous())?;
+        let second = opened(first.to_previous())?;
         let reread = parse(&contents(&second))?;
         // Les nouveaux fichiers utilisent la nouvelle clé, l'ancienne reste disponible.
         assert_eq!(encoded(&reread), encoded(&second));

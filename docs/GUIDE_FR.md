@@ -40,7 +40,7 @@ Sur Mac, si le système refuse d'ouvrir ombra : Réglages Système, « Confident
 
 ## 2. Ouvrir un fichier reçu
 
-Vous n'avez **pas** besoin de créer un coffre. Il vous faut le fichier `.ombra` et le mot de passe
+Avec un mot de passe, vous n'avez **pas** besoin de créer un coffre. Il vous faut le fichier `.ombra` et le mot de passe
 donné par l'expéditeur.
 
 1. Menu : **« Déchiffrer »**. Sous Windows, vous pouvez aussi glisser le fichier `.ombra` sur
@@ -52,7 +52,11 @@ donné par l'expéditeur.
 ombra vérifie **tout** le fichier avant de vous rendre quoi que ce soit. Restez prudent avec le
 contenu : ombra garantit qu'il n'a pas été modifié en route, pas que l'expéditeur est honnête.
 
-Si ombra demande **12 mots**, l'expéditeur a choisi « Pour moi » par erreur. Demandez-lui de
+Si le fichier a été envoyé à votre adresse ombra (partie 4), tapez simplement le mot de passe de
+votre coffre.
+
+Si ombra demande **12 mots** et que vous n'avez pas de coffre, l'expéditeur a choisi « Pour moi » par
+erreur. Demandez-lui de
 rechiffrer le fichier avec « Pour quelqu'un ». Ne lui demandez jamais ses 12 mots.
 
 ## 3. Protéger vos propres fichiers
@@ -66,6 +70,13 @@ Menu : **« Créer mon coffre »**.
    donnez à personne.
 2. ombra vous en redemande quelques-uns pour vérifier votre copie.
 3. Choisissez un **mot de passe** : ce sera le seul à retenir.
+
+### Plus rapide sous Windows
+
+Menu : **« Plus d'options »**, **« Intégrer à Windows »**. Ensuite, double-cliquez sur un `.ombra` pour
+l'ouvrir, ou faites un clic droit sur un fichier (Windows 11 : « Afficher d'autres options »). Placez
+d'abord `ombra.exe` dans un dossier où il restera. Vous pouvez aussi glisser plusieurs fichiers à la
+fois sur son icône.
 
 ### Chiffrer
 
@@ -88,13 +99,28 @@ nouvel ordinateur). Tapez vos 12 mots et choisissez un nouveau mot de passe.
 ### Feuille perdue ou vue par quelqu'un
 
 Menu : **« Plus d'options »**, puis **« Nouveaux 12 mots »**. Vos anciens fichiers s'ouvrent
-toujours avec votre coffre sur cet ordinateur, mais **pas avec les nouveaux mots** : déchiffrez-les
-puis rechiffrez-les sans attendre. Si vous oubliez le mot de passe du coffre avant de l'avoir fait,
-seuls les anciens mots les ouvriront encore. Une copie déjà volée reste lisible par qui connaît les anciens mots.
+toujours avec votre coffre sur cet ordinateur, mais **pas avec les nouveaux mots** : choisissez
+sans attendre **« Mettre à jour mes fichiers »** et indiquez leur dossier. Si vous oubliez le mot de
+passe du coffre avant de l'avoir fait, seuls les anciens mots les ouvriront encore. Une copie déjà volée reste lisible par qui connaît les anciens mots.
 
 ## 4. Envoyer un fichier à quelqu'un
 
-1. Menu : **« Chiffrer »**, glissez le fichier, choisissez **« Pour quelqu'un »**.
+### Avec son adresse ombra (le plus simple et le plus sûr)
+
+Le destinataire doit avoir créé son coffre (partie 3).
+
+1. Il choisit **« Mon adresse »** et vous envoie la ligne qui commence par `OMA1-`. Elle n'est pas
+   secrète.
+2. Vérifiez avec lui, au téléphone, que c'est bien la sienne.
+3. Menu : **« Chiffrer »**, glissez le fichier, **« Pour quelqu'un, avec son adresse ombra »**, collez
+   l'adresse.
+4. Envoyez le fichier `.ombra` : il l'ouvre avec le mot de passe de son coffre. Aucun mot de passe à
+   transmettre.
+
+### Avec un mot de passe
+
+1. Menu : **« Chiffrer »**, glissez le fichier, choisissez **« Pour quelqu'un, avec un mot de
+   passe »**.
 2. Laissez ombra **générer le mot de passe** (recommandé), notez-le, recopiez-le pour confirmer.
 3. Envoyez le fichier `.ombra`. Son nom est aléatoire pour ne rien révéler.
 4. Donnez le mot de passe **par un autre moyen** : au téléphone si le fichier part par e-mail.

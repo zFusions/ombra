@@ -14,6 +14,7 @@ An open source command line tool.
   truncated or malicious files are rejected and no partial data is left on disk.
 - **12 recovery words**: written once on paper, they reopen your files if you forget the password or
   lose the computer.
+- **Share without a password**: encrypt to someone's ombra address, their vault opens the file.
 - **File names and dates are encrypted** too.
 - **Script friendly**: full options, `--json`, stable exit codes, no secret ever on stdout.
 - **Single binary** for Windows, macOS and Linux.
@@ -41,6 +42,9 @@ ombra                          # guided menu; opening a received file needs no s
 ombra setup                    # once: create your vault (12 words on paper + one password)
 ombra seal Documents           # creates Documents.ombra, protected by your vault
 ombra seal photo.jpg --no-vault  # dedicated password, to send the file to someone
+ombra address                  # your address: give it to receive files without a password
+ombra seal photo.jpg --to OMA1-...  # encrypt to someone's address
+ombra integrate                # Windows: double-click and right-click support
 ombra open Documents.ombra     # restores Documents/ after full verification
 ombra info Documents.ombra     # public metadata only
 ombra verify Documents.ombra   # integrity check, writes nothing

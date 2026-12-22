@@ -24,6 +24,7 @@ mod device;
 mod doctor;
 mod errors;
 mod fsops;
+mod integrate;
 mod interactive;
 mod keycmd;
 mod render;
@@ -70,6 +71,10 @@ fn dispatch(ui: &Ui, command: Option<Command>) -> Result<(), CliError> {
         Some(Command::Verify(a)) => commands::verify(ui, &a),
         Some(Command::Setup) => setup::run(ui),
         Some(Command::Vault(v)) => setup::vault(ui, &v),
+        Some(Command::Address {
+            vault_password_file,
+        }) => setup::address(ui, vault_password_file.as_deref()),
+        Some(Command::Integrate { remove }) => integrate::run(ui, remove),
         Some(Command::Key(k)) => keycmd::run(ui, &k),
         Some(Command::Doctor) => doctor::run(ui),
         Some(Command::Help { command }) => print_help_for(&command),

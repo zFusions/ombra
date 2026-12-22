@@ -1619,3 +1619,159 @@ fn coffre_disparu_sans_repli_sur_config() {
         .success()
         .stdout(predicate::str::contains(r#""methods":["password"]"#));
 }
+
+/// Adresse du coffre de `env`, lue sur la sortie standard.
+fn address_of(env: &Env) -> String {
+    let out = env
+        .cmd()
+        .args(["address", "--vault-password-file", "mdp.txt"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn coffre_partage_par_adresse() {
+    let (alice, bob) = (Env::new(), Env::new());
+    let _g = vault_guard();
+    install_vault(&bob);
+    let address = address_of(&bob);
+    assert!(address.starts_with("OMA1-"));
+
+    fs::write(alice.p("a.txt"), "secret").unwrap();
+    // Alice n'a pas de coffre et ne tape aucun mot de passe.
+    alice
+        .cmd()
+        .args(["seal", "a.txt", "--to", &address, "--no-recovery", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""methods":["address"]"#));
+    // Elle ne pourrait plus rouvrir le fichier : l'original n'est jamais supprimé.
+    alice
+        .cmd()
+        .args(["seal", "a.txt", "--to", &address, "--no-recovery", "-y"])
+        .args(["-o", "b.ombra", "--delete-original"])
+        .assert()
+        .code(2);
+    assert!(alice.p("a.txt").exists() && !alice.p("b.ombra").exists());
+    // Faute de frappe dans l'adresse.
+    alice
+        .cmd()
+        .args(["seal", "a.txt", "-o", "c.ombra", "--no-recovery"])
+        .args(["--to", &address.replace("OMA1-", "OMA1-A")])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("adresse ombra invalide"));
+
+    fs::copy(alice.p("a.txt.ombra"), bob.p("a.txt.ombra")).unwrap();
+    for (dest, option, file) in [
+        ("r1", "--vault-password-file", "mdp.txt"),
+        ("r2", "--recovery-file", "mots.txt"),
+    ] {
+        bob.cmd()
+            .args(["open", "a.txt.ombra", "-o", dest, option, file])
+            .assert()
+            .success();
+        assert_eq!(
+            fs::read_to_string(bob.p(&format!("{dest}/a.txt"))).unwrap(),
+            "secret"
+        );
+    }
+    // Un autre coffre ne l'ouvre pas.
+    let eve = Env::new();
+    install_vault(&eve);
+    fs::copy(alice.p("a.txt.ombra"), eve.p("a.txt.ombra")).unwrap();
+    eve.cmd()
+        .args(["open", "a.txt.ombra", "-o", "r"])
+        .args(["--vault-password-file", "mdp.txt"])
+        .assert()
+        .failure();
+    assert!(!eve.p("r").exists());
+}
+
+#[test]
+fn coffre_mise_a_jour_des_anciens_fichiers() {
+    use ombra_core::{Argon2Params, Recipient, SealOptions};
+    let env = Env::new();
+    let _g = vault_guard();
+    let old = install_vault(&env);
+    let old_address = address_of(&env);
+    fs::create_dir(env.p("d")).unwrap();
+    env.cmd()
+        .args(["key", "new", "-o", "k.key"])
+        .assert()
+        .success();
+    fs::write(env.p("d/a.txt"), "ancien").unwrap();
+    fs::write(env.p("d/b.txt"), "partagé").unwrap();
+    for (file, extra) in [("d/a.txt", None), ("d/b.txt", Some("k.key"))] {
+        let mut c = env.cmd();
+        c.args(["seal", file, "--vault-password-file", "mdp.txt"]);
+        if let Some(k) = extra {
+            c.args(["-k", k]);
+        }
+        c.assert().success();
+    }
+    let shared = fs::read(env.p("d/b.txt.ombra")).unwrap();
+    env.cmd()
+        .args(["seal", "d/a.txt", "--to", &old_address, "-o", "recu.ombra"])
+        .args(["--no-vault", "--no-recovery"])
+        .assert()
+        .success();
+
+    // Coffre après « Nouveaux 12 mots » : clé actuelle, puis ancienne clé.
+    let new = ombra_core::RecoveryPhrase::generate().unwrap();
+    let old = ombra_core::RecoveryPhrase::from_text(&old).unwrap();
+    fs::write(env.p("neufs.txt"), new.to_text().as_str()).unwrap();
+    let vault = format!(
+        "# Coffre ombra v1. SECRET.\n{}\n{}\n{}\n",
+        new.profile_key().unwrap().to_encoded().as_str(),
+        old.profile_key().unwrap().to_encoded().as_str(),
+        new.recovery_secret().unwrap().public_key().to_encoded(),
+    );
+    let password = fs::read_to_string(env.p("mdp.txt")).unwrap();
+    let mut out = Vec::new();
+    ombra_core::seal(
+        SealOptions::default(),
+        &[Recipient::Password {
+            password: password.trim().as_bytes(),
+            params: Argon2Params::PARANOID,
+        }],
+        &mut vault.as_bytes(),
+        &mut out,
+        &mut |_| {},
+    )
+    .unwrap();
+    fs::write(env.p("config/coffre.ombra"), out).unwrap();
+
+    let open_new = |file: &str, dest: &str| {
+        let mut c = env.cmd();
+        c.args(["open", file, "-o", dest, "--recovery-file", "neufs.txt"]);
+        c
+    };
+    open_new("d/a.txt.ombra", "avant").assert().code(3);
+    let update = |extra: &[&str]| {
+        let mut c = env.cmd();
+        c.args(["vault", "update", "d", "--vault-password-file", "mdp.txt"])
+            .args(extra);
+        c
+    };
+    let before = fs::read(env.p("d/a.txt.ombra")).unwrap();
+    update(&["--dry-run"]).assert().success();
+    assert_eq!(fs::read(env.p("d/a.txt.ombra")).unwrap(), before);
+    update(&["-y"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("laissé tel quel"));
+    open_new("d/a.txt.ombra", "apres").assert().success();
+    assert_eq!(fs::read_to_string(env.p("apres/a.txt")).unwrap(), "ancien");
+    // Le fichier partagé avec un autre accès n'a pas bougé.
+    assert_eq!(fs::read(env.p("d/b.txt.ombra")).unwrap(), shared);
+    no_leftovers(&env.p("d"));
+    // L'ancienne adresse fonctionne encore.
+    env.cmd()
+        .args(["open", "recu.ombra", "-o", "recu"])
+        .args(["--vault-password-file", "mdp.txt"])
+        .assert()
+        .success();
+}

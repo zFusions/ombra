@@ -8,10 +8,13 @@ use zeroize::Zeroizing;
 use crate::encoding::{decode_key, encode_key};
 use crate::error::{Error, Result};
 use crate::rand::{OsRandom, RandomSource};
+use crate::seal::hkdf32;
 
 const PREFIX_RECOVERY_SECRET: &str = "OMR1";
 const PREFIX_RECOVERY_PUBLIC: &str = "OMP1";
 const PREFIX_KEYFILE: &str = "OMK1";
+const PREFIX_ADDRESS: &str = "OMA1";
+const INFO_ADDRESS: &[u8] = b"ombra/v1/address-secret";
 
 /// Secret de récupération X25519. À imprimer ou noter une seule fois, hors ligne.
 pub struct RecoverySecret(StaticSecret);
@@ -78,6 +81,19 @@ impl RecoveryPublicKey {
         Ok(Self(PublicKey::from(*bytes)))
     }
 
+    /// Forme texte `OMA1-XXXX-...` (publique) d'une adresse de partage. Préfixe distinct : une
+    /// clé de récupération ne peut pas être prise pour une adresse.
+    #[must_use]
+    pub fn to_address(&self) -> String {
+        encode_key(PREFIX_ADDRESS, self.0.as_bytes()).to_string()
+    }
+
+    /// Relit une adresse de partage.
+    pub fn from_address(text: &str) -> Result<Self> {
+        let bytes = decode_key(PREFIX_ADDRESS, text)?;
+        Ok(Self(PublicKey::from(*bytes)))
+    }
+
     pub(crate) fn inner(&self) -> &PublicKey {
         &self.0
     }
@@ -90,6 +106,7 @@ impl fmt::Debug for RecoveryPublicKey {
 }
 
 /// Fichier clé : 256 bits aléatoires, prioritaires sur le mot de passe.
+#[derive(Clone)]
 pub struct KeyFile(Zeroizing<[u8; 32]>);
 
 impl KeyFile {
@@ -144,6 +161,13 @@ impl KeyFile {
         Self::from_encoded(line)
     }
 
+    /// Secret de l'adresse de partage liée à cette clé personnelle. Il ouvre les fichiers chiffrés
+    /// pour l'adresse correspondante ([`RecoverySecret::public_key`]).
+    pub fn address_secret(&self) -> Result<RecoverySecret> {
+        let bytes = hkdf32(None, self.0.as_ref(), INFO_ADDRESS)?;
+        Ok(RecoverySecret(StaticSecret::from(*bytes)))
+    }
+
     pub(crate) fn from_secret(bytes: Zeroizing<[u8; 32]>) -> Self {
         Self(bytes)
     }
@@ -178,6 +202,24 @@ mod tests {
         let k = KeyFile::generate()?;
         let k2 = KeyFile::from_file_contents(&k.to_file_contents())?;
         assert_eq!(k.bytes(), k2.bytes());
+        Ok(())
+    }
+
+    #[test]
+    fn adresse_stable_et_distincte() -> Result<()> {
+        let k = KeyFile::from_secret(Zeroizing::new([7; 32]));
+        let address = k.address_secret()?.public_key();
+        // Valeur figée : si elle change, les fichiers déjà envoyés ne s'ouvrent plus.
+        assert_eq!(
+            address.to_address(),
+            "OMA1-STJB-BBOO-QL2N-5JJR-DZLD-N57L-JNCE-4QYK-ELSG-FXX6-Q34X-OWX3-NZFH-LAE2"
+        );
+        assert_eq!(
+            RecoveryPublicKey::from_address(&address.to_address())?,
+            address
+        );
+        assert!(RecoveryPublicKey::from_address(&address.to_encoded()).is_err());
+        assert!(RecoveryPublicKey::from_address(&k.address_secret()?.to_encoded()).is_err());
         Ok(())
     }
 

@@ -27,7 +27,7 @@ const INFO_RECOVERY: &[u8] = b"ombra/v1/recovery";
 const INFO_KEYFILE: &[u8] = b"ombra/v1/keyfile";
 const AAD_SLOT: &[u8] = b"ombra/v1/slot";
 
-fn hkdf32(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> Result<Key32> {
+pub(crate) fn hkdf32(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> Result<Key32> {
     let mut out = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(salt, ikm)
         .expand(info, out.as_mut())

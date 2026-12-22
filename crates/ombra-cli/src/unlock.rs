@@ -43,9 +43,14 @@ fn has(header: &Header, kind: SlotKind) -> bool {
 }
 
 impl Unlockers {
-    fn add_recovery(&mut self, input: RecoveryInput) {
+    fn add_recovery(&mut self, input: RecoveryInput) -> Result<(), CliError> {
         self.recovery.push(input.secret);
-        self.key_files.extend(input.profile);
+        if let Some(profile) = input.profile {
+            // Les 12 mots ouvrent aussi les fichiers reçus par adresse.
+            self.recovery.push(profile.address_secret()?);
+            self.key_files.push(profile);
+        }
+        Ok(())
     }
 }
 
@@ -109,9 +114,9 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
             .extend(secrets::variants(&secrets::read_secret_file(path)?));
     }
     if let Some(path) = &args.recovery_file {
-        u.add_recovery(secrets::load_recovery_file(path)?);
+        u.add_recovery(secrets::load_recovery_file(path)?)?;
     } else if args.recovery {
-        u.add_recovery(prompt_recovery(ui)?);
+        u.add_recovery(prompt_recovery(ui)?)?;
     }
 
     // Votre coffre d'abord : les fichiers chiffrés avec lui s'ouvrent avec son seul mot de passe.
@@ -119,17 +124,23 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
     if u.is_empty()
         && !args.no_vault
         && vault_usable
-        && has(header, SlotKind::KeyFile)
+        && (has(header, SlotKind::KeyFile)
+            // Fichier envoyé à une adresse. Avec un mot de passe, l'accès X25519 est une ancienne
+            // clé de récupération : demander directement le mot de passe du fichier.
+            || has(header, SlotKind::Recovery) && !has(header, SlotKind::Password))
         && vault::exists()
     {
         let opened = vault::unlock(ui, args.vault_password_file.as_deref())?;
         let spinner = ui.spinner("Vérification de la clé…");
-        let result = header.unlock(&opened.identities());
+        let addresses = opened.address_secrets()?;
+        let mut ids = opened.identities();
+        ids.extend(addresses.iter().map(Identity::Recovery));
+        let result = header.unlock(&ids);
         spinner.finish_and_clear();
         match result {
             Ok(key) => return Ok(key),
             Err(CoreError::NoMatchingKey) => {
-                ui.warn("Ce fichier ne vient pas de votre coffre.");
+                ui.warn("Ce fichier n'a pas été chiffré pour votre coffre.");
             }
             Err(e) => return Err(e.into()),
         }
@@ -148,10 +159,10 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
             u.passwords.extend(secrets::variants(&typed));
             prompted = true;
         } else if has(header, SlotKind::Recovery) {
-            ui.info("Ce fichier est réservé à la personne qui l'a chiffré.");
+            ui.info("Ce fichier est réservé à une seule personne : celle qui l'a chiffré, ou celle dont l'adresse ombra a été choisie.");
             ui.detail("C'est vous ? Tapez vos 12 mots de secours.");
-            ui.detail("Sinon, demandez-lui de le rechiffrer avec « Pour quelqu'un ». Ne lui demandez jamais ses 12 mots.");
-            u.add_recovery(prompt_recovery(ui)?);
+            ui.detail("Sinon, demandez à l'expéditeur de le rechiffrer avec « Pour quelqu'un ». Ne lui demandez jamais ses 12 mots.");
+            u.add_recovery(prompt_recovery(ui)?)?;
         } else {
             return Err(CliError::usage(
                 "ce fichier ne s'ouvre qu'avec un fichier clé",

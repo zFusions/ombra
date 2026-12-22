@@ -1,8 +1,11 @@
 //! Assistant de première utilisation (`ombra setup`) et commandes `ombra vault`.
 
-use std::path::Path;
+use std::fs::File;
+use std::io::{BufReader, Write};
+use std::path::{Path, PathBuf};
 
-use ombra_core::{KeyFile, PHRASE_WORDS, RecoveryPhrase};
+use crate::fsops::{AtomicFile, Busy, Interruptible};
+use ombra_core::{Header, Identity, KeyFile, PHRASE_WORDS, Recipient, RecoveryPhrase, SlotKind};
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -101,7 +104,7 @@ pub fn new_words(ui: &Ui) -> Result<(), CliError> {
                 "Vos fichiers actuels ne s'ouvriront plus qu'avec le mot de passe de ce coffre, ou les anciens mots.",
             ),
             Row::bullet(
-                "Déchiffrez-les puis rechiffrez-les vite : si vous oubliez ce mot de passe avant, les nouveaux mots ne les récupéreront pas.",
+                "Mettez-les à jour juste après (Plus d'options) : si vous oubliez ce mot de passe avant, les nouveaux mots ne les récupéreront pas.",
             ),
         ],
     );
@@ -110,7 +113,7 @@ pub fn new_words(ui: &Ui) -> Result<(), CliError> {
         ui.info("Rien n'a changé.");
         return Ok(());
     }
-    let previous = vault::unlock(ui, None)?.into_previous();
+    let previous = vault::unlock(ui, None)?.to_previous();
     create(ui, previous)
 }
 
@@ -223,7 +226,7 @@ fn create(ui: &Ui, previous: Vec<KeyFile>) -> Result<(), CliError> {
         "setup",
     )?;
     if renewed {
-        ui.warn("Déchiffrez puis rechiffrez vos anciens fichiers : les nouveaux mots ne les ouvrent pas.");
+        ui.warn("Vos anciens fichiers ne s'ouvrent pas encore avec ces mots : Plus d'options, « Mettre à jour mes fichiers » (ou ombra vault update DOSSIER).");
     }
     Ok(())
 }
@@ -349,6 +352,11 @@ pub fn vault(ui: &Ui, cmd: &VaultCommand) -> Result<(), CliError> {
             vault_password_file,
             password_file,
         } => change_password(ui, vault_password_file.as_deref(), password_file.as_deref()),
+        VaultCommand::Update {
+            folder,
+            vault_password_file,
+            dry_run,
+        } => update(ui, folder, vault_password_file.as_deref(), *dry_run),
         VaultCommand::Restore {
             phrase_file,
             password_file,
@@ -400,6 +408,156 @@ fn status(ui: &Ui) -> Result<(), CliError> {
         "path": path.display().to_string(),
     }));
     Ok(())
+}
+
+/// Affiche l'adresse de partage. Elle vient toujours du coffre chiffré : une copie en clair
+/// pourrait être remplacée par celle d'un autre.
+pub fn address(ui: &Ui, password_file: Option<&Path>) -> Result<(), CliError> {
+    ui.header("Mon adresse");
+    let opened = vault::unlock(ui, password_file)?;
+    let address = opened.profile.address_secret()?.public_key().to_address();
+    if ui.json {
+        ui.emit_json(&json!({"ok": true, "command": "address", "address": address}));
+        return Ok(());
+    }
+    println!("{address}");
+    ui.detail("Donnez cette adresse à qui veut vous envoyer un fichier : elle n'est pas secrète et ne permet que de chiffrer pour vous.");
+    ui.detail("Si vous changez vos 12 mots, l'adresse change aussi : donnez la nouvelle.");
+    Ok(())
+}
+
+/// Donne aux anciens fichiers du coffre l'accès par les clés actuelles. Le contenu est
+/// authentifié puis recopié à l'identique, chaque fichier étant remplacé d'un bloc.
+fn update(
+    ui: &Ui,
+    folder: &Path,
+    password_file: Option<&Path>,
+    dry_run: bool,
+) -> Result<(), CliError> {
+    ui.header("Mise à jour des anciens fichiers");
+    if !folder.is_dir() {
+        return Err(CliError::usage(
+            format!("{} n'est pas un dossier", folder.display()),
+            "indiquez le dossier qui contient vos fichiers .ombra",
+        ));
+    }
+    let opened = vault::unlock(ui, password_file)?;
+    let current = [Identity::KeyFile(&opened.profile)];
+    let old: Vec<Identity<'_>> = opened.previous.iter().map(Identity::KeyFile).collect();
+    let mut todo: Vec<(PathBuf, bool)> = Vec::new();
+    let mut other_access: Vec<PathBuf> = Vec::new();
+    let mut failed = 0u32;
+    for entry in walkdir::WalkDir::new(folder).follow_links(false) {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                ui.warn(&format!("Dossier ignoré : {e}"));
+                failed += 1;
+                continue;
+            }
+        };
+        let path = entry.path();
+        if !entry.file_type().is_file() || path.extension().is_none_or(|e| e != "ombra") {
+            continue;
+        }
+        let Ok(header) = File::open(path)
+            .map_err(ombra_core::Error::Io)
+            .and_then(|f| Header::read(&mut BufReader::new(f)))
+        else {
+            ui.warn(&format!("Illisible, ignoré : {}", path.display()));
+            failed += 1;
+            continue;
+        };
+        if header.unlock(&current).is_ok() || header.unlock(&old).is_err() {
+            continue;
+        }
+        // Un accès de plus (mot de passe, autre clé, adresse) serait perdu : à traiter à la main.
+        let count = |k: SlotKind| header.slots().iter().filter(|s| s.kind() == k).count();
+        if count(SlotKind::Password) > 0
+            || count(SlotKind::KeyFile) > 1
+            || count(SlotKind::Recovery) > 1
+        {
+            other_access.push(path.to_path_buf());
+        } else {
+            todo.push((path.to_path_buf(), count(SlotKind::Recovery) == 1));
+        }
+    }
+    for p in &other_access {
+        ui.warn(&format!(
+            "Partagé avec d'autres accès, laissé tel quel : {}",
+            p.display()
+        ));
+    }
+    for (p, _) in &todo {
+        ui.info(&p.display().to_string());
+    }
+    let mut updated = 0u32;
+    if !dry_run
+        && !todo.is_empty()
+        && ui.confirm(
+            &format!(
+                "Mettre à jour ces {} fichier(s) ? (le contenu ne change pas)",
+                todo.len()
+            ),
+            true,
+        )?
+    {
+        let _busy = Busy::start();
+        for (path, recovery) in &todo {
+            match rekey_file(path, &old, &opened, *recovery) {
+                Ok(()) => updated += 1,
+                Err(e) if e.code == CliError::interrupted().code => return Err(e),
+                Err(e) => {
+                    ui.warn(&format!(
+                        "{} : {} (fichier inchangé)",
+                        path.display(),
+                        e.message
+                    ));
+                    failed += 1;
+                }
+            }
+        }
+    }
+    ui.success(&format!(
+        "{} fichier(s) à mettre à jour, {updated} mis à jour, {} laissé(s) tel(s) quel(s).",
+        todo.len(),
+        other_access.len()
+    ));
+    ui.emit_json(&json!({
+        "ok": failed == 0, "command": "vault update", "dry_run": dry_run,
+        "found": todo.len(), "updated": updated, "skipped": other_access.len(), "failed": failed,
+    }));
+    if failed > 0 {
+        return Err(CliError::with_hint(
+            format!("{failed} élément(s) n'ont pas pu être traités"),
+            "voir les avertissements ci-dessus ; les autres fichiers sont à jour",
+        ));
+    }
+    Ok(())
+}
+
+fn rekey_file(
+    path: &Path,
+    old: &[Identity<'_>],
+    opened: &vault::Opened,
+    recovery: bool,
+) -> Result<(), CliError> {
+    let mut to = vec![Recipient::KeyFile(&opened.profile)];
+    if recovery {
+        to.push(Recipient::Recovery(&opened.recovery));
+    }
+    let out = AtomicFile::create(path)?;
+    let f = File::open(path)
+        .map_err(|e| CliError::io(&format!("ouverture de {}", path.display()), &e))?;
+    let mut input = Interruptible(BufReader::with_capacity(1 << 16, f));
+    {
+        let mut w = out.writer();
+        ombra_core::rekey(old, &to, &mut input, &mut w, &mut |_| {})?;
+        w.flush().map_err(|e| CliError::io("écriture", &e))?;
+    }
+    // Windows refuse de remplacer un fichier encore ouvert.
+    drop(input);
+    out.commit(true)
 }
 
 fn change_password(

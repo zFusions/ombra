@@ -40,7 +40,7 @@ On a Mac, if the system refuses to open ombra: System Settings, "Privacy & Secur
 
 ## 2. Open a file you received
 
-You do **not** need to create a vault. You need the `.ombra` file and the password given by the
+With a password, you do **not** need to create a vault. You need the `.ombra` file and the password given by the
 sender.
 
 1. Menu: **"Déchiffrer"** (decrypt). On Windows you can also drop the `.ombra` file onto the
@@ -52,7 +52,9 @@ sender.
 ombra checks the **whole** file before giving anything back. Stay careful with the content: ombra
 guarantees it was not modified on the way, not that the sender is honest.
 
-If ombra asks for **12 words** ("12 mots"), the sender chose "Pour moi" (for me) by mistake. Ask
+If the file was sent to your ombra address (part 4), just type your vault password.
+
+If ombra asks for **12 words** ("12 mots") and you have no vault, the sender chose "Pour moi" (for me) by mistake. Ask
 them to encrypt the file again with "Pour quelqu'un" (for someone). Never ask for their 12 words.
 
 ## 3. Protect your own files
@@ -65,6 +67,12 @@ Menu: **"Créer mon coffre"** (create my vault).
    safe, not next to the computer and not in a file. They open all your files: give them to nobody.
 2. ombra asks for a few of them to check your copy.
 3. Choose a **password**: it is the only one to remember.
+
+### Faster on Windows
+
+Menu: **"Plus d'options"**, **"Intégrer à Windows"**. Then double-click a `.ombra` file to open it, or
+right-click any file (Windows 11: "Show more options"). First put `ombra.exe` in a folder where it
+will stay. You can also drop several files at once onto its icon.
 
 ### Encrypt
 
@@ -88,13 +96,26 @@ new password.
 ### Sheet lost or seen by someone
 
 Menu: **"Plus d'options"**, then **"Nouveaux 12 mots"** (new 12 words). Your old files still open
-with your vault on this computer, but **not with the new words**: decrypt them, then encrypt them
-again without delay. If you forget the vault password before that, only the old words will still open
+with your vault on this computer, but **not with the new words**: choose
+**"Mettre à jour mes fichiers"** (update my files) without delay and give their folder. If you forget the vault password before that, only the old words will still open
 them. A copy that was already stolen can still be read by anyone who knows the old words.
 
 ## 4. Send a file to someone
 
-1. Menu: **"Chiffrer"**, drop the file, choose **"Pour quelqu'un"** (for someone).
+### With their ombra address (simplest and safest)
+
+The recipient must have created a vault (part 3).
+
+1. They choose **"Mon adresse"** (my address) and send you the line starting with `OMA1-`. It is not
+   secret.
+2. Check with them by phone that it is really theirs.
+3. Menu: **"Chiffrer"**, drop the file, **"Pour quelqu'un, avec son adresse ombra"**, paste the address.
+4. Send the `.ombra` file: they open it with their vault password. No password to pass on.
+
+### With a password
+
+1. Menu: **"Chiffrer"**, drop the file, choose **"Pour quelqu'un, avec un mot de passe"** (for someone,
+   with a password).
 2. Let ombra **generate the password** (recommended), write it down, type it again to confirm.
 3. Send the `.ombra` file. Its name is random so that it reveals nothing.
 4. Give the password **another way**: by phone if the file goes by email.

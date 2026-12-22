@@ -29,6 +29,8 @@ suffisent.
   tronqué ou piégé est refusé, et aucune donnée partielle n'est laissée sur le disque.
 - **12 mots de secours**, notés une fois sur papier, rouvrent vos fichiers si vous oubliez le mot
   de passe ou perdez l'ordinateur.
+- **Partage sans mot de passe** : chiffrez pour l'adresse ombra d'une personne, son coffre ouvre le
+  fichier.
 - **Les noms et dates sont chiffrés**, pas seulement le contenu.
 - **Pour les scripts aussi** : options complètes, `--json`, codes de sortie stables, aucun secret
   sur la sortie standard.
@@ -89,8 +91,9 @@ Le coffre est **lié à votre appareil** : son secret est gardé par le troussea
 `coffre.ombra` emportée ailleurs ne peut pas être attaquée, même avec votre mot de passe. Vos
 fichiers chiffrés n'ont pas de mot de passe propre : seuls votre coffre ou vos 12 mots les ouvrent.
 
-Sous Windows, glisser un fichier ou un dossier sur l'icône de `ombra.exe` le chiffre, ou l'ouvre si
-c'est un `.ombra`.
+Sous Windows, glisser un ou plusieurs éléments sur l'icône de `ombra.exe` les chiffre, ou les ouvre
+si ce sont des `.ombra`. `ombra integrate` active le double-clic sur les `.ombra` et ajoute ombra au
+clic droit (`--remove` pour l'enlever).
 
 Ensuite, chiffrer et déchiffrer ne demandent que ce mot de passe :
 
@@ -98,6 +101,9 @@ Ensuite, chiffrer et déchiffrer ne demandent que ce mot de passe :
 ombra setup                    # crée le coffre, ou de nouveaux 12 mots s'il existe déjà
 ombra seal Documents           # crée Documents.ombra, protégé par votre coffre
 ombra seal photo.jpg --no-vault  # mot de passe dédié, pour envoyer le fichier à quelqu'un
+ombra address                  # votre adresse, à donner pour recevoir des fichiers
+ombra seal photo.jpg --to OMA1-...  # pour l'adresse d'une autre personne
+ombra vault update Documents   # après de nouveaux 12 mots : met à jour les anciens fichiers
 ombra vault password           # change le mot de passe du coffre
 ombra vault restore            # mot de passe oublié ou nouvel ordinateur : vos 12 mots
 ombra open Documents.ombra     # restaure Documents/ après vérification complète

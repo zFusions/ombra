@@ -37,6 +37,7 @@ Exemples :
   ombra seal photo.jpg   crée photo.jpg.ombra (mot de passe demandé)
   ombra seal Projets -o /sauvegarde/projets.ombra --compress
   ombra seal rapport.pdf -k ma.key --no-password
+  ombra seal photo.jpg --to OMA1-...   pour quelqu'un, sans mot de passe à transmettre
   tar -c dossier | ombra seal - -o dossier.tar.ombra --password-file mdp.txt
 
 Le nom des fichiers, leurs dates et leur arborescence sont chiffrés avec le contenu.";
@@ -62,6 +63,7 @@ const EXAMPLES_VAULT: &str = "\
 Exemples :
   ombra vault status     état du coffre sur cet ordinateur
   ombra vault password   change le mot de passe du coffre
+  ombra vault update Documents   anciens fichiers ouvrables avec les nouveaux 12 mots
   ombra vault restore    mot de passe oublié ou nouvel ordinateur : vos 12 mots suffisent
 
 Les 12 mots ne sont jamais enregistrés : seule la clé qu'ils produisent est gardée,
@@ -126,6 +128,18 @@ pub enum Command {
     /// Crée votre coffre personnel : 12 mots de secours et un mot de passe. S'il existe déjà,
     /// propose de nouveaux 12 mots (feuille perdue ou vue par quelqu'un).
     Setup,
+    /// Affiche votre adresse ombra : donnez-la pour recevoir des fichiers sans mot de passe.
+    Address {
+        /// Lit le mot de passe du coffre dans ce fichier (scripts).
+        #[arg(long, value_name = "FICHIER")]
+        vault_password_file: Option<PathBuf>,
+    },
+    /// Windows : ouvre les .ombra d'un double-clic et ajoute ombra au clic droit.
+    Integrate {
+        /// Retire l'intégration.
+        #[arg(long)]
+        remove: bool,
+    },
     /// Gère votre coffre : état, mot de passe, restauration avec les 12 mots.
     #[command(subcommand, after_help = EXAMPLES_VAULT)]
     Vault(VaultCommand),
@@ -210,6 +224,9 @@ pub struct SealArgs {
     /// Lit le mot de passe dans ce fichier (première ligne).
     #[arg(long, value_name = "FICHIER")]
     pub password_file: Option<PathBuf>,
+    /// Chiffre pour l'adresse ombra d'une autre personne (`OMA1-...`). Option répétable.
+    #[arg(long, value_name = "ADRESSE")]
+    pub to: Vec<String>,
     /// N'ajoute pas d'accès par mot de passe (un fichier clé est alors requis).
     #[arg(long)]
     pub no_password: bool,
@@ -254,6 +271,7 @@ impl SealArgs {
             output: None,
             key_files: Vec::new(),
             password_file: None,
+            to: Vec::new(),
             no_password: false,
             vault_password_file: None,
             no_vault: false,
@@ -334,6 +352,18 @@ pub enum VaultCommand {
         /// Lit le nouveau mot de passe dans ce fichier.
         #[arg(long, value_name = "FICHIER")]
         password_file: Option<PathBuf>,
+    },
+    /// Après de nouveaux 12 mots : met à jour les anciens fichiers .ombra d'un dossier.
+    Update {
+        /// Dossier à parcourir (sous-dossiers compris).
+        #[arg(value_name = "DOSSIER")]
+        folder: PathBuf,
+        /// Lit le mot de passe du coffre dans ce fichier.
+        #[arg(long, value_name = "FICHIER")]
+        vault_password_file: Option<PathBuf>,
+        /// Montre ce qui serait mis à jour, sans rien écrire.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Restaure le coffre avec vos 12 mots (mot de passe oublié, nouvel ordinateur).
     Restore {

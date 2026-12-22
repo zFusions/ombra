@@ -152,6 +152,7 @@ emplacement temporaire et ne le rendre visible qu'en cas de succès total.
 | `OMR1` | secret de récupération X25519 (secret) |
 | `OMP1` | clé publique de récupération (publique) |
 | `OMK1` | fichier clé (secret) |
+| `OMA1` | adresse de partage X25519 (publique) |
 
 À la lecture : espaces, `-` et `_` ignorés, casse ignorée ; après le préfixe, `0`, `1` et `8` sont lus
 `O`, `I` et `B`.
@@ -178,6 +179,13 @@ Le coffre n'introduit aucune primitive nouvelle : il réutilise le format v1.
   - `info = "ombra/v1/recovery-secret"` donne le secret X25519 de récupération ; sa clé publique
     est enregistrée dans `config.toml`.
   L'entropie étant élevée, aucune dérivation lente n'est nécessaire.
+- **Adresse de partage** : `HKDF(salt vide, clé personnelle, "ombra/v1/address-secret")` donne un
+  secret X25519 distinct du secret de récupération ; sa clé publique est l'adresse `OMA1-...`.
+  Chiffrer pour une adresse crée un emplacement `0x02` ordinaire : le format ne change pas, et un
+  lecteur v1 peut l'ouvrir s'il dispose du secret. Dérivée de la clé personnelle, elle se retrouve
+  à partir des 12 mots.
+- **Clés précédentes** : après de nouveaux 12 mots, le coffre contient plusieurs lignes `OMK1-...` ;
+  la première est l'actuelle, les suivantes ne servent qu'à ouvrir les anciens fichiers.
 - **Fichier `coffre.ombra`** (à côté de `config.toml`) : un fichier ombra v1 ordinaire dont le
   contenu est la clé personnelle (`OMK1-...`) **et** la clé publique de récupération (`OMP1-...`),
   donc authentifiée : en mode coffre, ombra ne lit jamais la clé de récupération dans

@@ -12,6 +12,7 @@ use crate::commands;
 use crate::doctor;
 use crate::errors::{CliError, exit};
 use crate::fsops;
+use crate::integrate;
 use crate::keycmd;
 use crate::render::Tone;
 use crate::setup;
@@ -77,6 +78,9 @@ enum Action {
     ChangePassword,
     Restore,
     NewWords,
+    Update,
+    Address,
+    Integrate,
     Doctor,
     Passphrase,
     KeyFile,
@@ -115,7 +119,13 @@ fn main_menu(has_vault: bool) -> Vec<Item> {
         Item(Action::Seal, "Chiffrer", "un fichier ou un dossier"),
         Item(Action::Open, "Déchiffrer", "un fichier .ombra, même reçu"),
     ];
-    if !has_vault {
+    if has_vault {
+        items.push(Item(
+            Action::Address,
+            "Mon adresse",
+            "pour recevoir un fichier sans mot de passe",
+        ));
+    } else {
         items.push(Item(
             Action::CreateVault,
             "Créer mon coffre",
@@ -163,12 +173,24 @@ fn more_menu(has_vault: bool) -> Vec<Item> {
                 "Nouveaux 12 mots",
                 "feuille perdue ou vue par quelqu'un",
             ),
+            Item(
+                Action::Update,
+                "Mettre à jour mes fichiers",
+                "après de nouveaux 12 mots",
+            ),
         ]);
     } else {
         items.push(Item(
             Action::Restore,
             "J'ai déjà mes 12 mots",
             "restaurer mon coffre sur cet ordinateur",
+        ));
+    }
+    if cfg!(windows) {
+        items.push(Item(
+            Action::Integrate,
+            "Intégrer à Windows",
+            "double-clic et clic droit",
         ));
     }
     items.extend([
@@ -184,37 +206,64 @@ fn more_menu(has_vault: bool) -> Vec<Item> {
     items
 }
 
-fn seal(ui: &Ui, path: PathBuf) -> Result<(), CliError> {
-    let mut args = SealArgs::new(path);
-    let how = ui.select(
-        "Pour qui ?",
-        &[
-            "Pour moi            protégé par mon coffre",
-            "Pour quelqu'un      protégé par un mot de passe à lui transmettre",
-        ],
-        0,
-    )?;
-    match how {
+/// Demande l'adresse ombra du destinataire (3 essais).
+fn ask_address(ui: &Ui) -> Result<String, CliError> {
+    let mut tries = 1;
+    loop {
+        let text = ui.input("Son adresse ombra (OMA1-...)", None)?;
+        match commands::parse_address(&text) {
+            Ok(_) => return Ok(text),
+            Err(e) if tries < 3 => ui.warn(&e.message),
+            Err(e) => return Err(e),
+        }
+        tries += 1;
+    }
+}
+
+/// « Pour qui ? » : options communes à tous les fichiers, `None` si l'utilisateur renonce.
+fn ask_recipient(ui: &Ui, several: bool) -> Result<Option<SealArgs>, CliError> {
+    let mut args = SealArgs::new(PathBuf::new());
+    let mut choices = vec![
+        "Pour moi            protégé par mon coffre",
+        "Pour quelqu'un      avec son adresse ombra, sans mot de passe",
+    ];
+    // Un mot de passe par fichier serait ingérable : pour plusieurs, un dossier suffit.
+    if !several {
+        choices.push("Pour quelqu'un      avec un mot de passe à lui transmettre");
+    }
+    match ui.select("Pour qui ?", &choices, 0)? {
         Some(0) => {
             if !vault::exists() {
                 setup::welcome(ui)?;
                 if !vault::exists() {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
-            // Déjà chiffré une fois : `seal` demandera avant de remplacer.
-            args.force = fsops::exists(&commands::default_sealed_name(&args.path)?);
+            return Ok(Some(args));
         }
-        Some(_) => {
-            // Fichier destiné à circuler : nom d'origine masqué et dérivation maximale.
-            args.no_vault = true;
-            args.no_recovery = true;
-            args.hide_name = true;
-            args.kdf = KdfProfile::Paranoid;
-        }
-        None => return Ok(()),
+        Some(1) => args.to.push(ask_address(ui)?),
+        Some(_) => args.kdf = KdfProfile::Paranoid,
+        None => return Ok(None),
     }
+    // Fichier destiné à circuler : nom d'origine masqué.
+    args.no_vault = true;
+    args.no_recovery = true;
+    args.hide_name = true;
+    Ok(Some(args))
+}
+
+fn seal_one(ui: &Ui, mut args: SealArgs, path: PathBuf) -> Result<(), CliError> {
+    args.path = path;
+    // Déjà chiffré une fois : `seal` demandera avant de remplacer.
+    args.force = !args.hide_name && fsops::exists(&commands::default_sealed_name(&args.path)?);
     commands::seal(ui, &args)
+}
+
+fn seal(ui: &Ui, path: PathBuf) -> Result<(), CliError> {
+    match ask_recipient(ui, false)? {
+        Some(args) => seal_one(ui, args, path),
+        None => Ok(()),
+    }
 }
 
 /// Dossier proposé : à côté du fichier chiffré, pas dans le dossier d'où ombra a été lancé.
@@ -238,25 +287,71 @@ fn open(ui: &Ui, file: PathBuf) -> Result<(), CliError> {
     commands::open(ui, &OpenArgs::new(file, Some(PathBuf::from(dest.trim()))))
 }
 
-/// Fichier ou dossier glissé sur l'icône d'ombra. Retourne le code de sortie.
+/// Plusieurs éléments glissés ensemble. Un échec n'arrête pas les suivants.
+fn dropped_many(ui: &Ui, paths: &[PathBuf], sealed: usize) -> Result<(), CliError> {
+    if sealed != 0 && sealed != paths.len() {
+        return Err(CliError::usage(
+            "fichiers .ombra et fichiers normaux mélangés",
+            "glissez d'un côté ceux à ouvrir, de l'autre ceux à chiffrer",
+        ));
+    }
+    let args = if sealed == 0 {
+        match ask_recipient(ui, true)? {
+            Some(args) => Some(args),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
+    let _batch = vault::Batch::start();
+    let mut failed = 0u32;
+    for (n, path) in paths.iter().enumerate() {
+        ui.title(&format!("{}/{}  {}", n + 1, paths.len(), path.display()));
+        let result = match &args {
+            Some(args) => seal_one(ui, args.clone(), path.clone()),
+            None => commands::open(
+                ui,
+                &OpenArgs::new(path.clone(), Some(default_destination(path))),
+            ),
+        };
+        if fsops::interrupted() {
+            return result;
+        }
+        if result.is_err() {
+            failed += 1;
+        }
+        report(ui, result);
+    }
+    if failed > 0 {
+        return Err(CliError::with_hint(
+            format!("{failed} élément(s) sur {} en échec", paths.len()),
+            "les autres sont traités ; voir les messages ci-dessus",
+        ));
+    }
+    ui.success(&format!("{} éléments traités.", paths.len()));
+    Ok(())
+}
+
+/// Fichiers ou dossiers glissés sur l'icône d'ombra, double-clic ou clic droit. Retourne le code
+/// de sortie.
 pub fn dropped(ui: &Ui, paths: &[PathBuf]) -> u8 {
     ui.set_guided(true);
-    let result = match paths {
-        [path] => {
-            let sealed = path.is_file() && path.extension().is_some_and(|e| e == "ombra");
-            let action = if sealed { Action::Open } else { Action::Seal };
-            ui.screen(title(action));
-            ui.info(&path.display().to_string());
-            if sealed {
-                open(ui, path.clone())
-            } else {
-                seal(ui, path.clone())
-            }
+    let is_sealed = |p: &PathBuf| p.is_file() && p.extension().is_some_and(|e| e == "ombra");
+    let sealed = paths.iter().filter(|p| is_sealed(p)).count();
+    ui.screen(title(if sealed > 0 {
+        Action::Open
+    } else {
+        Action::Seal
+    }));
+    let result = if let [path] = paths {
+        ui.info(&path.display().to_string());
+        if sealed == 1 {
+            open(ui, path.clone())
+        } else {
+            seal(ui, path.clone())
         }
-        _ => Err(CliError::usage(
-            "un seul fichier ou dossier à la fois",
-            "pour en chiffrer plusieurs, mettez-les dans un dossier et glissez ce dossier",
-        )),
+    } else {
+        dropped_many(ui, paths, sealed)
     };
     let code = result.as_ref().map_or_else(|e| e.exit, |()| 0);
     report(ui, result);
@@ -309,6 +404,19 @@ fn run_action(ui: &Ui, action: Action) -> Result<(), CliError> {
                 no_device_binding: false,
             },
         ),
+        Action::Address => setup::address(ui, None),
+        Action::Integrate => integrate::run(ui, false),
+        Action::Update => {
+            let folder = ask_existing_path(ui, "Dossier de vos fichiers .ombra")?;
+            setup::vault(
+                ui,
+                &VaultCommand::Update {
+                    folder,
+                    vault_password_file: None,
+                    dry_run: false,
+                },
+            )
+        }
         Action::Doctor => doctor::run(ui),
         Action::Passphrase => keycmd::run(
             ui,
@@ -341,6 +449,9 @@ fn title(action: Action) -> &'static str {
         Action::ChangePassword => "Mot de passe du coffre",
         Action::Restore => "Restauration du coffre",
         Action::NewWords => "Nouveaux 12 mots",
+        Action::Update => "Mettre à jour mes fichiers",
+        Action::Address => "Mon adresse",
+        Action::Integrate => "Intégrer à Windows",
         Action::Doctor => "Diagnostic",
         Action::Passphrase => "Générer un mot de passe",
         Action::KeyFile => "Fichier clé",
