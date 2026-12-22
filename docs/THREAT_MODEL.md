@@ -90,21 +90,23 @@ marque.
 | Suppression de l'original | `--delete-original` déchiffre et relit toute l'archive, compare le nombre de fichiers, de dossiers et d'octets avec l'original, et refuse si l'original contient des liens ou si la taille ou la date d'un fichier a changé depuis le chiffrement (contrôle refait après votre confirmation). Un programme qui modifie un fichier en gardant sa taille et sa date reste indétectable | ne pas modifier les fichiers pendant l'opération |
 | Coffre personnel | un fichier chiffré avec le coffre ne s'ouvre qu'avec la clé personnelle (256 bits, dans le coffre) ou les 12 mots. Le coffre est protégé par Argon2id 1 Gio / 4 passes appliqué à HMAC(secret d'appareil, mot de passe). Un logiciel qui tourne dans votre session (A5) peut lire le trousseau et enregistrer le mot de passe : la liaison à l'appareil ne protège pas contre lui | garder la session saine ; en cas de doute, rechiffrer avec de nouveaux 12 mots |
 | 12 mots de secours | qui les lit ouvre tous les fichiers du coffre, sur n'importe quel ordinateur ; ils ne sont jamais enregistrés par ombra | papier uniquement, rangé en lieu sûr. Feuille vue ou perdue : `ombra setup` crée de nouveaux mots, puis `ombra vault update` met à jour les anciens fichiers, et une copie déjà volée reste lisible avec les anciens mots |
-| Adresse ombra | l'adresse ne permet que de chiffrer. ombra ne peut pas savoir à qui elle appartient : quelqu'un qui remplace l'adresse pendant son envoi recevrait des fichiers lisibles par lui | vérifier l'adresse par un autre moyen (appel, de vive voix) avant un envoi sensible |
+| Adresse ombra | l'adresse ne permet que de chiffrer. ombra ne peut pas savoir à qui elle appartient : quelqu'un qui la remplace pendant son envoi recevrait des fichiers lisibles par lui | comparer l'empreinte au téléphone avant d'enregistrer le contact |
+| Carnet de contacts | gardé dans le coffre chiffré et authentifié : remplacer l'adresse d'un contact demande le mot de passe, et ombra refuse de changer une adresse connue. Qui peut écrire sur le disque peut remettre une **ancienne copie** du coffre. Les 12 mots ne redonnent pas les contacts | revérifier l'empreinte en cas de doute |
 | Expéditeur non prouvé | un fichier reçu par adresse peut venir de n'importe qui : l'adresse est publique et ombra ne signe pas l'expéditeur | confirmer avec l'expéditeur, rester prudent avec le contenu |
-| Mise à jour des anciens fichiers | `ombra vault update` change les accès sans changer la clé de contenu : une ancienne copie du fichier reste lisible avec les anciens 12 mots | si les mots ont été vus, considérer comme lisibles les copies déjà sorties |
+| Mise à jour des anciens fichiers | `ombra vault update` change les accès sans changer la clé de contenu : une ancienne copie reste lisible avec les anciens 12 mots, et vulnérable au quantique si elle a un accès X25519 | si les mots ont été vus, considérer comme lisibles les copies déjà sorties |
 | Intégration à Windows | l'association pointe vers l'emplacement d'`ombra.exe` : un programme capable de remplacer ce fichier serait lancé à sa place (relève de A5) | garder `ombra.exe` dans un dossier stable, pas dans Téléchargements |
 | Obscurcissement | ombra ne « cache » rien par obscurcissement : cela n'ajoute aucune sécurité. Le format est public, la sécurité repose uniquement sur les secrets | sans objet |
 | Perte de tous les accès | sans mot de passe, ni clé de récupération, ni fichier clé, les données sont **définitivement perdues** ; il n'existe aucune porte dérobée | créer la clé de récupération et la conserver hors ligne |
 | Canaux auxiliaires | les implémentations RustCrypto sont écrites pour s'exécuter en temps constant, sans garantie formelle sur toutes les plateformes | pertinent surtout pour les machines partagées |
-| Cryptographie post-quantique | X25519 (clé de récupération et adresse ombra) n'est pas résistant à un ordinateur quantique ; le chiffrement symétrique (256 bits) l'est raisonnablement | une suite v2 pourra ajouter un échange de clé hybride |
+| Ordinateur quantique (« copier maintenant, déchiffrer plus tard ») | résistent : les fichiers du coffre (symétrique 256 bits), par mot de passe et par adresse (X25519 + ML-KEM-768). **Restent vulnérables** : les fichiers avec une clé de récupération `OMR1` (X25519 seul) et ceux créés avec un coffre avant la version 0.2. `ombra info` l'indique | `ombra vault update DOSSIER` pour les anciens fichiers |
+| Jeunesse de ML-KEM | les bibliothèques `x-wing` et `ml-kem` n'ont **jamais été auditées**, et ML-KEM est un standard récent. La construction est hybride : si ML-KEM ou son code cédait, X25519 protégerait encore, comme avant | suivre les mises à jour d'ombra |
 
 ## 5. Hypothèses
 
 - Le générateur aléatoire du système d'exploitation est sûr.
 - Les primitives (XChaCha20-Poly1305, Argon2id, HKDF, HMAC-SHA256, X25519) et leurs
   implémentations RustCrypto et dalek sont correctes. Elles sont largement utilisées et ont été
-  auditées, mais **ombra lui-même n'a pas encore fait l'objet d'un audit externe**.
+  auditées (sauf ML-KEM et X-Wing, voir plus haut), mais **ombra lui-même n'a pas encore fait l'objet d'un audit externe**.
 - Le binaire exécuté est bien celui publié (vérifier l'attestation de provenance, voir README).
 
 ## 6. Statut

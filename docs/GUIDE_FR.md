@@ -109,13 +109,16 @@ passe du coffre avant de l'avoir fait, seuls les anciens mots les ouvriront enco
 
 Le destinataire doit avoir créé son coffre (partie 3).
 
-1. Il choisit **« Mon adresse »** et vous envoie la ligne qui commence par `OMA1-`. Elle n'est pas
-   secrète.
-2. Vérifiez avec lui, au téléphone, que c'est bien la sienne.
-3. Menu : **« Chiffrer »**, glissez le fichier, **« Pour quelqu'un, avec son adresse ombra »**, collez
-   l'adresse.
+1. Il choisit **« Mon adresse »** et vous envoie le petit fichier créé. Il n'est pas secret.
+2. Menu : **« Chiffrer »**, glissez votre fichier, **« Pour quelqu'un, avec son adresse ombra »**, puis
+   glissez le sien.
+3. ombra affiche une **empreinte**. Appelez-le : son écran « Mon adresse » doit montrer la même.
+   Donnez-lui un nom : la prochaine fois, il suffira de le choisir dans la liste.
 4. Envoyez le fichier `.ombra` : il l'ouvre avec le mot de passe de son coffre. Aucun mot de passe à
    transmettre.
+
+**« Mes contacts »** permet d'en ajouter ou d'en supprimer. Après un mot de passe oublié, vos fichiers
+reviennent avec les 12 mots, mais les contacts sont à ajouter de nouveau.
 
 ### Avec un mot de passe
 

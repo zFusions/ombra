@@ -53,11 +53,11 @@ pub fn run(ui: &Ui, cmd: &KeyCommand) -> Result<(), CliError> {
     }
 }
 
-fn write_secret_file(path: &Path, contents: &str) -> Result<(), CliError> {
+pub fn write_new_file(path: &Path, contents: &str) -> Result<(), CliError> {
     if exists(path) {
         return Err(CliError::with_hint(
             format!("{} existe déjà", path.display()),
-            "choisissez un autre nom avec -o ; ombra n'écrase jamais un fichier de clé",
+            "choisissez un autre nom avec -o ; ombra ne l'écrase pas",
         ));
     }
     let file = AtomicFile::create(path)?;
@@ -72,7 +72,7 @@ fn write_secret_file(path: &Path, contents: &str) -> Result<(), CliError> {
 
 fn new_key_file(ui: &Ui, output: &Path) -> Result<(), CliError> {
     let key = KeyFile::generate()?;
-    write_secret_file(output, &key.to_file_contents())?;
+    write_new_file(output, &key.to_file_contents())?;
     ui.card(
         "Fichier clé créé",
         Tone::Success,
@@ -236,11 +236,11 @@ fn recover(ui: &Ui, args: &RecoverArgs<'_>) -> Result<(), CliError> {
     if !header
         .slots()
         .iter()
-        .any(|s| s.kind() == SlotKind::Recovery)
+        .any(|s| matches!(s.kind(), SlotKind::Recovery | SlotKind::KeyFile))
     {
         return Err(CliError::with_hint(
-            "ce fichier n'a pas d'accès par clé de récupération",
-            "il ne peut s'ouvrir qu'avec son mot de passe ou son fichier clé",
+            "ce fichier n'a pas d'accès de secours (12 mots ou clé de récupération)",
+            "il ne peut s'ouvrir qu'avec son mot de passe, ou chez le destinataire",
         ));
     }
     let dest = args.output.unwrap_or(args.file).to_path_buf();
@@ -251,8 +251,8 @@ fn recover(ui: &Ui, args: &RecoverArgs<'_>) -> Result<(), CliError> {
             "choisissez un autre nom avec -o",
         ));
     }
-    let lost_keyfiles =
-        header.slots().iter().any(|s| s.kind() == SlotKind::KeyFile) && args.key_files.is_empty();
+    let count = |k: SlotKind| header.slots().iter().filter(|s| s.kind() == k).count();
+    let others = count(SlotKind::KeyFile) + count(SlotKind::Address);
     if args.dry_run {
         ui.title("Simulation (--dry-run) : rien ne sera écrit");
         ui.info(&format!(
@@ -260,23 +260,22 @@ fn recover(ui: &Ui, args: &RecoverArgs<'_>) -> Result<(), CliError> {
             args.file.display()
         ));
         ui.info(&format!("Écrirait {}", dest.display()));
-        if lost_keyfiles {
-            ui.warn(
-                "Les accès par fichier clé ne seraient pas conservés (ajoutez -k pour les garder).",
-            );
+        if others > args.key_files.len() {
+            ui.warn("Seuls vos 12 mots et les fichiers clés donnés avec -k seraient conservés en plus du nouveau mot de passe.");
         }
         ui.emit_json(&json!({"ok": true, "command": "key recover", "dry_run": true, "output": dest.display().to_string()}));
         return Ok(());
     }
 
-    let secret = match args.recovery_file {
+    let input = match args.recovery_file {
         Some(p) => secrets::load_recovery_file(p)?,
         None => unlock::prompt_recovery(ui)?,
-    }
-    .secret;
+    };
+    let mut ids = vec![Identity::Recovery(&input.secret)];
+    ids.extend(input.profile.as_ref().map(Identity::KeyFile));
     // Vérifie la clé avant de demander un nouveau mot de passe.
     let spinner = ui.spinner("Vérification de la clé de récupération…");
-    let check = header.unlock(&[Identity::Recovery(&secret)]);
+    let check = header.unlock(&ids);
     spinner.finish_and_clear();
     check?;
     ui.success("Clé de récupération acceptée.");
@@ -294,19 +293,21 @@ fn recover(ui: &Ui, args: &RecoverArgs<'_>) -> Result<(), CliError> {
         }
         None => secrets::prompt_new_password(ui, secrets::PasswordFor::File)?,
     };
-    let public = secret.public_key();
+    let public = input.secret.public_key();
     let mut recipients = vec![
         Recipient::Password {
             password: password.as_bytes(),
             params: args.kdf.params(),
         },
-        Recipient::Recovery(&public),
+        // Les 12 mots ouvrent par leur clé symétrique, sans accès X25519.
+        match &input.profile {
+            Some(profile) => Recipient::KeyFile(profile),
+            None => Recipient::Recovery(&public),
+        },
     ];
     recipients.extend(key_files.iter().map(Recipient::KeyFile));
-    if lost_keyfiles {
-        ui.warn(
-            "Les anciens accès par fichier clé ne sont pas conservés (ajoutez -k pour les garder).",
-        );
+    if others > key_files.len() + usize::from(input.profile.is_some()) {
+        ui.warn("Les autres accès (fichier clé, adresse) ne sont pas conservés (ajoutez -k pour garder un fichier clé).");
     }
     if in_place
         && !ui.confirm(
@@ -331,13 +332,9 @@ fn recover(ui: &Ui, args: &RecoverArgs<'_>) -> Result<(), CliError> {
         let mut input = Interruptible(BufReader::with_capacity(1 << 16, f));
         let mut w = out.writer();
         let pb = ui.progress(None, "Mise à jour");
-        let s = ombra_core::rekey(
-            &[Identity::Recovery(&secret)],
-            &recipients,
-            &mut input,
-            &mut w,
-            &mut |n| pb.set_position(n),
-        )?;
+        let s = ombra_core::rekey(&ids, &recipients, &mut input, &mut w, &mut |n| {
+            pb.set_position(n);
+        })?;
         w.flush().map_err(|e| CliError::io("écriture", &e))?;
         pb.finish_and_clear();
         s
@@ -359,7 +356,7 @@ fn passphrase(ui: &Ui, words: u8, output: Option<&Path>) -> Result<(), CliError>
     if let Some(path) = output {
         let mut contents = Zeroizing::new(phrase.to_string());
         contents.push('\n');
-        write_secret_file(path, &contents)?;
+        write_new_file(path, &contents)?;
         ui.success(&format!(
             "Phrase de passe de {words} mots écrite dans {} (≈ {bits:.0} bits).",
             path.display()

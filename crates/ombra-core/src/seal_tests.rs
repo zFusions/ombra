@@ -451,12 +451,14 @@ proptest! {
 
 // --- Vecteurs de test publiés -------------------------------------------------------------
 
+#[allow(clippy::struct_excessive_bools)]
 struct Vector {
     name: &'static str,
     plaintext: Vec<u8>,
     password: bool,
     recovery: bool,
     keyfile: bool,
+    address: bool,
 }
 
 fn vectors() -> Vec<Vector> {
@@ -467,6 +469,7 @@ fn vectors() -> Vec<Vector> {
             password: true,
             recovery: false,
             keyfile: false,
+            address: false,
         },
         Vector {
             name: "v1-password-multichunk",
@@ -474,6 +477,7 @@ fn vectors() -> Vec<Vector> {
             password: true,
             recovery: false,
             keyfile: false,
+            address: false,
         },
         Vector {
             name: "v1-keyfile-exact-multiple",
@@ -481,6 +485,7 @@ fn vectors() -> Vec<Vector> {
             password: false,
             recovery: false,
             keyfile: true,
+            address: false,
         },
         Vector {
             name: "v1-all-slots",
@@ -488,6 +493,15 @@ fn vectors() -> Vec<Vector> {
             password: true,
             recovery: true,
             keyfile: true,
+            address: false,
+        },
+        Vector {
+            name: "v1-address",
+            plaintext: "Bonjour ! Données de test ombra.".as_bytes().to_vec(),
+            password: false,
+            recovery: false,
+            keyfile: false,
+            address: true,
         },
     ]
 }
@@ -514,6 +528,7 @@ fn vecteurs_publies_identiques() {
     );
     for v in vectors() {
         let public = rec.public_key();
+        let address = kf.address_secret().unwrap().address();
         let mut recipients = Vec::new();
         if v.password {
             recipients.push(Recipient::Password {
@@ -526,6 +541,9 @@ fn vecteurs_publies_identiques() {
         }
         if v.keyfile {
             recipients.push(Recipient::KeyFile(&kf));
+        }
+        if v.address {
+            recipients.push(Recipient::Address(&address));
         }
         let mut out = Vec::new();
         seal_with_rng(
@@ -573,6 +591,15 @@ fn vecteurs_publies_identiques() {
                 sum
             ));
         }
+        if v.address {
+            // Secret indiqué : la clé personnelle dont l'adresse est dérivée.
+            manifest.push_str(&format!(
+                "{}|address|{}|{}\n",
+                v.name,
+                kf.to_encoded().as_str(),
+                sum
+            ));
+        }
     }
     let mpath = vector_dir().join("manifest.txt");
     if regen {
@@ -584,5 +611,97 @@ fn vecteurs_publies_identiques() {
                 .replace("\r\n", "\n"),
             manifest
         );
+    }
+}
+
+#[test]
+fn adresse_hybride() {
+    let bob = KeyFile::generate().unwrap().address_secret().unwrap();
+    let eve = KeyFile::generate().unwrap().address_secret().unwrap();
+    let address = bob.address();
+    let plain = data(CHUNK + 5);
+    let sealed = |recipients: &[Recipient<'_>]| {
+        let mut out = Vec::new();
+        seal(
+            SealOptions::default(),
+            recipients,
+            &mut plain.as_slice(),
+            &mut out,
+            &mut |_| {},
+        )
+        .map(|_| out)
+    };
+    let file = sealed(&[Recipient::Address(&address)]).unwrap();
+    let open_with = |id: &AddressSecret, bytes: &[u8]| {
+        let mut out = Vec::new();
+        open(
+            &[Identity::Address(id)],
+            &mut &bytes[..],
+            &mut out,
+            &mut |_| {},
+        )
+        .map(|_| out)
+    };
+    assert_eq!(open_with(&bob, &file).unwrap(), plain);
+    assert!(matches!(open_with(&eve, &file), Err(Error::NoMatchingKey)));
+    // Chaque moitié du chiffré hybride compte : ML-KEM (début) et X25519 (fin).
+    for i in [18, 18 + 1087, 18 + 1088, 18 + 1119] {
+        let mut altered = file.clone();
+        altered[i] ^= 1;
+        assert!(open_with(&bob, &altered).is_err(), "octet {i}");
+    }
+    // Point X25519 nul : refusé, pas de repli sur une seule moitié.
+    let mut altered = file.clone();
+    altered[18 + 1088..18 + 1120].fill(0);
+    assert!(open_with(&bob, &altered).is_err());
+    // Une clé X25519 seule annulerait la résistance au quantique.
+    let classic = RecoverySecret::generate().unwrap().public_key();
+    assert!(matches!(
+        sealed(&[Recipient::Address(&address), Recipient::Recovery(&classic)]),
+        Err(Error::InvalidParams(_))
+    ));
+}
+
+/// Vecteurs officiels du brouillon X-Wing (draft-connolly-cfrg-xwing-kem) : la dépendance et
+/// notre façon de l'appeler donnent les valeurs attendues. `pk` et `ct` : condensés SHA-256.
+#[test]
+fn xwing_vecteurs_officiels() {
+    use sha2::{Digest, Sha256};
+    use x_wing::{
+        Ciphertext, DecapsulationKeyRejectNonContrib, Decapsulator, KeyExport, TryDecapsulate,
+    };
+    for (sk, eseed, pk, ct, ss) in [
+        (
+            "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26",
+            "3cb1eea988004b93103cfb0aeefd2a686e01fa4a58e8a3639ca8a1e3f9ae57e235b8cc873c23dc62b8d260169afa2f75ab916a58d974918835d25e6a435085b2",
+            "2e816deebcd76c5c80d0cd2d174478871658e8e2ff42bc9d4a6e486372e856bb",
+            "17cd532d657e44c897ca6583e548a5424fc70bf54f99515a4d2bcf99e3469f33",
+            "d2df0522128f09dd8e2c92b1e905c793d8f57a54c3da25861f10bf4ca613e384",
+        ),
+        (
+            "badfd6dfaac359a5efbb7bcc4b59d538df9a04302e10c8bc1cbf1a0b3a5120ea",
+            "17cda7cfad765f5623474d368ccca8af0007cd9f5e4c849f167a580b14aabdefaee7eef47cb0fca9767be1fda69419dfb927e9df07348b196691abaeb580b32d",
+            "c42ba5f8430d7d2c83739338203819f090e8303ce9c8b02107c272bfa5376916",
+            "1661ea86d608a1924ba30840cb0a65f13ae051e3aec9cf0f064efc0bc92f2154",
+            "f2e86241c64d60f6649fbc6c5b7d17180b780a3f34355e64a85749949c45f150",
+        ),
+        (
+            "ef58538b8d23f87732ea63b02b4fa0f4873360e2841928cd60dd4cee8cc0d4c9",
+            "22a96188d032675c8ac850933c7aff1533b94c834adbb69c6115bad4692d8619f90b0cdf8a7b9c264029ac185b70b83f2801f2f4b3f70c593ea3aeeb613a7f1b",
+            "6b080d6b84f095342092fa7a22423e58bd681397ad0ef00eac92bd254db4fa95",
+            "d3ca5578500344b5896cffc4fd740c9311946b82951df155e6fd86a7966b43c6",
+            "953f7f4e8c5b5049bdc771d1dffada0dd961477d1a2ae0988baa7ea6898d893f",
+        ),
+    ] {
+        let sk: [u8; 32] = hex::decode(sk).unwrap().try_into().unwrap();
+        let eseed: [u8; 64] = hex::decode(eseed).unwrap().try_into().unwrap();
+        let secret = DecapsulationKeyRejectNonContrib::from(sk);
+        let public = secret.encapsulation_key();
+        assert_eq!(hex::encode(Sha256::digest(public.to_bytes())), pk);
+        let (c, shared) = public.encapsulate_deterministic((&eseed).into());
+        assert_eq!(hex::encode(Sha256::digest(c)), ct);
+        assert_eq!(hex::encode(shared), ss);
+        let c: Ciphertext = c;
+        assert_eq!(hex::encode(secret.try_decapsulate(&c).unwrap()), ss);
     }
 }

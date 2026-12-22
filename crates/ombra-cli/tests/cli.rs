@@ -5,7 +5,8 @@
     clippy::panic,
     clippy::indexing_slicing,
     clippy::cast_possible_truncation,
-    clippy::type_complexity
+    clippy::type_complexity,
+    clippy::too_many_lines
 )]
 
 use std::fs;
@@ -877,9 +878,7 @@ fn coffre_chiffre_et_dechiffre_sans_mot_de_passe_par_fichier() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains(
-            r#""methods":["vault","recovery"]"#,
-        ));
+        .stdout(predicate::str::contains(r#""methods":["vault"]"#));
     // Ni mot de passe propre au fichier, ni secret lisible.
     let info = env
         .cmd()
@@ -1547,9 +1546,7 @@ fn coffre_et_fichier_cle_s_ajoutent() {
         .args(["--vault-password-file", "mdp.txt"])
         .assert()
         .success()
-        .stdout(predicate::str::contains(
-            r#""methods":["keyfile","vault","recovery"]"#,
-        ));
+        .stdout(predicate::str::contains(r#""methods":["keyfile","vault"]"#));
     for (dest, option, file) in [
         ("r1", "-k", "k.key"),
         ("r2", "--recovery-file", "mots.txt"),
@@ -1765,6 +1762,35 @@ fn coffre_mise_a_jour_des_anciens_fichiers() {
         .stderr(predicate::str::contains("laissé tel quel"));
     open_new("d/a.txt.ombra", "apres").assert().success();
     assert_eq!(fs::read_to_string(env.p("apres/a.txt")).unwrap(), "ancien");
+    // Fichier d'une ancienne version, avec son accès X25519 : retiré, contenu intact.
+    let current = new.profile_key().unwrap();
+    let legacy_public = new.recovery_secret().unwrap().public_key();
+    let source = fs::read(env.p("d/a.txt.ombra")).unwrap();
+    let mut legacy = Vec::new();
+    ombra_core::rekey(
+        &[ombra_core::Identity::KeyFile(&current)],
+        &[
+            Recipient::KeyFile(&current),
+            Recipient::Recovery(&legacy_public),
+        ],
+        &mut source.as_slice(),
+        &mut legacy,
+        &mut |_| {},
+    )
+    .unwrap();
+    fs::write(env.p("d/a.txt.ombra"), legacy).unwrap();
+    let post_quantum = |expected: &str| {
+        env.cmd()
+            .args(["info", "d/a.txt.ombra", "--json"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(expected));
+    };
+    post_quantum(r#""post_quantum":false"#);
+    update(&["-y"]).assert().success();
+    post_quantum(r#""post_quantum":true"#);
+    open_new("d/a.txt.ombra", "pq").assert().success();
+    assert_eq!(fs::read_to_string(env.p("pq/a.txt")).unwrap(), "ancien");
     // Le fichier partagé avec un autre accès n'a pas bougé.
     assert_eq!(fs::read(env.p("d/b.txt.ombra")).unwrap(), shared);
     no_leftovers(&env.p("d"));
@@ -1774,4 +1800,106 @@ fn coffre_mise_a_jour_des_anciens_fichiers() {
         .args(["--vault-password-file", "mdp.txt"])
         .assert()
         .success();
+}
+
+#[test]
+fn coffre_contacts() {
+    let env = Env::new();
+    let _g = vault_guard();
+    install_vault(&env);
+    let vault = |args: &[&str]| {
+        let mut c = env.cmd();
+        c.args(args)
+            .args(["--vault-password-file", "mdp.txt", "--json"]);
+        c
+    };
+    let person = |file: &str| {
+        let secret = KeyFile::generate().unwrap().address_secret().unwrap();
+        fs::write(env.p(file), secret.address().to_file_contents()).unwrap();
+        secret
+    };
+    let (leo, _eve) = (person("leo.txt"), person("eve.txt"));
+    vault(&["contact", "add", "Léo", "leo.txt", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(leo.address().fingerprint()));
+    // Une autre adresse sous le même nom : jamais remplacée, même avec -y.
+    vault(&["contact", "add", "LÉO", "eve.txt", "-y"])
+        .assert()
+        .failure();
+    // Le carnet n'apparaît pas en clair sur le disque.
+    let raw = fs::read(env.p("config/coffre.ombra")).unwrap();
+    assert!(!raw.windows(4).any(|w| w == "Léo".as_bytes()));
+
+    fs::write(env.p("a.txt"), "pour Léo").unwrap();
+    vault(&["seal", "a.txt", "--to", "léo"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""methods":["vault","address"]"#));
+    let sealed = fs::read(env.p("a.txt.ombra")).unwrap();
+    // L'expéditeur garde son accès, Léo a le sien, et rien n'est en X25519 seul.
+    vault(&["open", "a.txt.ombra", "-o", "moi"])
+        .assert()
+        .success();
+    ombra_core::open(
+        &[ombra_core::Identity::Address(&leo)],
+        &mut sealed.as_slice(),
+        &mut std::io::sink(),
+        &mut |_| {},
+    )
+    .unwrap();
+    vault(&["seal", "a.txt", "--to", "Inconnu", "-o", "x.ombra"])
+        .assert()
+        .code(2);
+    assert!(!env.p("x.ombra").exists());
+
+    // Le carnet survit à un changement de mot de passe.
+    fs::write(
+        env.p("mdp2.txt"),
+        "caverne-tulipe-moulin-orage-pinceau-lundi",
+    )
+    .unwrap();
+    vault(&["vault", "password", "--password-file", "mdp2.txt"])
+        .assert()
+        .success();
+    fs::copy(env.p("mdp2.txt"), env.p("mdp.txt")).unwrap();
+    vault(&["contact", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Léo"));
+    vault(&["contact", "remove", "Léo", "-y"])
+        .assert()
+        .success();
+    vault(&["seal", "a.txt", "--to", "Léo", "-o", "y.ombra"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn adresse_et_ancienne_cle_de_recuperation() {
+    let env = Env::new();
+    let classic = RecoverySecret::generate().unwrap();
+    fs::write(
+        env.p("config/config.toml"),
+        format!(
+            "recovery_public_key = \"{}\"\n",
+            classic.public_key().to_encoded()
+        ),
+    )
+    .unwrap();
+    let bob = KeyFile::generate().unwrap().address_secret().unwrap();
+    fs::write(env.p("bob.txt"), bob.address().to_file_contents()).unwrap();
+    fs::write(env.p("a.txt"), "x").unwrap();
+    // La clé X25519 configurée n'est pas ajoutée, et c'est dit.
+    env.cmd()
+        .args(["seal", "a.txt", "--to-file", "bob.txt"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("n'est pas ajoutée"));
+    env.cmd()
+        .args(["info", "a.txt.ombra", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""post_quantum":true"#))
+        .stdout(predicate::str::contains("recovery").not());
 }

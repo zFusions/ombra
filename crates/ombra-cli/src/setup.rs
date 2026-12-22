@@ -15,7 +15,7 @@ use crate::errors::CliError;
 use crate::render::{Row, Tone};
 use crate::secrets::{self, Secret};
 use crate::ui::Ui;
-use crate::vault;
+use crate::vault::{self, Contact};
 
 const STEPS: [&str; 3] = ["12 mots de secours", "Vérification", "Mot de passe"];
 /// Mots demandés pour vérifier la copie papier.
@@ -83,7 +83,7 @@ pub fn welcome(ui: &Ui) -> Result<(), CliError> {
         0,
     )?;
     match choice {
-        Some(0) => create(ui, Vec::new()),
+        Some(0) => create(ui, Vec::new(), Vec::new()),
         Some(1) => restore(ui, None, None, false),
         _ => Ok(()),
     }
@@ -113,8 +113,8 @@ pub fn new_words(ui: &Ui) -> Result<(), CliError> {
         ui.info("Rien n'a changé.");
         return Ok(());
     }
-    let previous = vault::unlock(ui, None)?.to_previous();
-    create(ui, previous)
+    let opened = vault::unlock(ui, None)?;
+    create(ui, opened.to_previous(), opened.contacts.clone())
 }
 
 /// Avertit si une ancienne clé de récupération (sans coffre) va être remplacée.
@@ -167,7 +167,7 @@ fn pick_positions() -> Result<Vec<usize>, CliError> {
     Ok(picked)
 }
 
-fn create(ui: &Ui, previous: Vec<KeyFile>) -> Result<(), CliError> {
+fn create(ui: &Ui, previous: Vec<KeyFile>, contacts: Vec<Contact>) -> Result<(), CliError> {
     if previous.is_empty() {
         confirm_replace_legacy(ui)?;
     }
@@ -217,7 +217,7 @@ fn create(ui: &Ui, previous: Vec<KeyFile>) -> Result<(), CliError> {
         &phrase,
         &password,
         binding,
-        previous,
+        (previous, contacts),
         if renewed {
             "Nouveaux 12 mots enregistrés"
         } else {
@@ -293,14 +293,18 @@ fn restore(
         &phrase,
         &password,
         binding,
-        Vec::new(),
+        (Vec::new(), Vec::new()),
         if existed {
             "Nouveau mot de passe enregistré"
         } else {
             "Coffre restauré"
         },
         "vault restore",
-    )
+    )?;
+    if existed {
+        ui.detail("Vos contacts, protégés par l'ancien mot de passe, sont à ajouter de nouveau.");
+    }
+    Ok(())
 }
 
 fn finish(
@@ -308,12 +312,12 @@ fn finish(
     phrase: &RecoveryPhrase,
     password: &Secret,
     binding: vault::Binding,
-    previous: Vec<KeyFile>,
+    kept: (Vec<KeyFile>, Vec<Contact>),
     title: &str,
     command: &str,
 ) -> Result<(), CliError> {
     let spinner = ui.spinner("Enregistrement du coffre…");
-    let res = vault::install(phrase, password, binding, previous);
+    let res = vault::install(phrase, password, binding, kept.0, kept.1);
     spinner.finish_and_clear();
     let path = res?;
     ui.screen(title);
@@ -410,19 +414,40 @@ fn status(ui: &Ui) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Affiche l'adresse de partage. Elle vient toujours du coffre chiffré : une copie en clair
-/// pourrait être remplacée par celle d'un autre.
-pub fn address(ui: &Ui, password_file: Option<&Path>) -> Result<(), CliError> {
+/// Affiche l'adresse de partage, ou l'écrit dans un fichier. Elle vient toujours du coffre
+/// chiffré : une copie en clair pourrait être remplacée par celle d'un autre.
+pub fn address(
+    ui: &Ui,
+    output: Option<&Path>,
+    password_file: Option<&Path>,
+) -> Result<(), CliError> {
     ui.header("Mon adresse");
     let opened = vault::unlock(ui, password_file)?;
-    let address = opened.profile.address_secret()?.public_key().to_address();
-    if ui.json {
-        ui.emit_json(&json!({"ok": true, "command": "address", "address": address}));
-        return Ok(());
+    let address = opened.profile.address_secret()?.address();
+    let fingerprint = address.fingerprint();
+    if let Some(path) = output {
+        crate::keycmd::write_new_file(path, &address.to_file_contents())?;
+        ui.card(
+            "Adresse prête",
+            Tone::Success,
+            &[
+                Row::kv("Fichier", std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).display().to_string()),
+                Row::kv_tone("Empreinte", fingerprint.clone(), Tone::Accent),
+                Row::Blank,
+                Row::text("Envoyez ce fichier à qui veut vous écrire. Il n'est pas secret."),
+                Row::text("Au téléphone, lisez-lui l'empreinte : elle prouve que l'adresse n'a pas été remplacée en route."),
+                Row::note("De nouveaux 12 mots changent l'adresse : donnez alors la nouvelle."),
+            ],
+        );
+    } else if !ui.json {
+        println!("{}", address.to_encoded());
+        ui.detail(&format!("Empreinte à lire au téléphone : {fingerprint}"));
+        ui.detail("L'adresse n'est pas secrète. Plus simple à envoyer : ombra address -o FICHIER");
     }
-    println!("{address}");
-    ui.detail("Donnez cette adresse à qui veut vous envoyer un fichier : elle n'est pas secrète et ne permet que de chiffrer pour vous.");
-    ui.detail("Si vous changez vos 12 mots, l'adresse change aussi : donnez la nouvelle.");
+    ui.emit_json(&json!({
+        "ok": true, "command": "address", "address": address.to_encoded(), "fingerprint": fingerprint,
+        "output": output.map(|p| p.display().to_string()),
+    }));
     Ok(())
 }
 
@@ -443,8 +468,8 @@ fn update(
     }
     let opened = vault::unlock(ui, password_file)?;
     let current = [Identity::KeyFile(&opened.profile)];
-    let old: Vec<Identity<'_>> = opened.previous.iter().map(Identity::KeyFile).collect();
-    let mut todo: Vec<(PathBuf, bool)> = Vec::new();
+    let ours = opened.identities();
+    let mut todo: Vec<PathBuf> = Vec::new();
     let mut other_access: Vec<PathBuf> = Vec::new();
     let mut failed = 0u32;
     for entry in walkdir::WalkDir::new(folder).follow_links(false) {
@@ -468,18 +493,22 @@ fn update(
             failed += 1;
             continue;
         };
-        if header.unlock(&current).is_ok() || header.unlock(&old).is_err() {
+        let count = |k: SlotKind| header.slots().iter().filter(|s| s.kind() == k).count();
+        // Déjà à jour (clé actuelle, sans l'accès X25519 des anciennes versions), ou pas à nous.
+        if header.unlock(&current).is_ok() && count(SlotKind::Recovery) == 0
+            || header.unlock(&ours).is_err()
+        {
             continue;
         }
         // Un accès de plus (mot de passe, autre clé, adresse) serait perdu : à traiter à la main.
-        let count = |k: SlotKind| header.slots().iter().filter(|s| s.kind() == k).count();
         if count(SlotKind::Password) > 0
+            || count(SlotKind::Address) > 0
             || count(SlotKind::KeyFile) > 1
             || count(SlotKind::Recovery) > 1
         {
             other_access.push(path.to_path_buf());
         } else {
-            todo.push((path.to_path_buf(), count(SlotKind::Recovery) == 1));
+            todo.push(path.to_path_buf());
         }
     }
     for p in &other_access {
@@ -488,7 +517,7 @@ fn update(
             p.display()
         ));
     }
-    for (p, _) in &todo {
+    for p in &todo {
         ui.info(&p.display().to_string());
     }
     let mut updated = 0u32;
@@ -503,8 +532,8 @@ fn update(
         )?
     {
         let _busy = Busy::start();
-        for (path, recovery) in &todo {
-            match rekey_file(path, &old, &opened, *recovery) {
+        for path in &todo {
+            match rekey_file(path, &ours, &opened) {
                 Ok(()) => updated += 1,
                 Err(e) if e.code == CliError::interrupted().code => return Err(e),
                 Err(e) => {
@@ -536,23 +565,17 @@ fn update(
     Ok(())
 }
 
-fn rekey_file(
-    path: &Path,
-    old: &[Identity<'_>],
-    opened: &vault::Opened,
-    recovery: bool,
-) -> Result<(), CliError> {
-    let mut to = vec![Recipient::KeyFile(&opened.profile)];
-    if recovery {
-        to.push(Recipient::Recovery(&opened.recovery));
-    }
+fn rekey_file(path: &Path, ours: &[Identity<'_>], opened: &vault::Opened) -> Result<(), CliError> {
+    // Les 12 mots redonnent cette clé : l'ancien accès X25519 est inutile, et seul vulnérable au
+    // quantique.
+    let to = [Recipient::KeyFile(&opened.profile)];
     let out = AtomicFile::create(path)?;
     let f = File::open(path)
         .map_err(|e| CliError::io(&format!("ouverture de {}", path.display()), &e))?;
     let mut input = Interruptible(BufReader::with_capacity(1 << 16, f));
     {
         let mut w = out.writer();
-        ombra_core::rekey(old, &to, &mut input, &mut w, &mut |_| {})?;
+        ombra_core::rekey(ours, &to, &mut input, &mut w, &mut |_| {})?;
         w.flush().map_err(|e| CliError::io("écriture", &e))?;
     }
     // Windows refuse de remplacer un fichier encore ouvert.

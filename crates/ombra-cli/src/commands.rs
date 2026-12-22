@@ -3,9 +3,10 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use ombra_core::{
-    FileKey, Flags, Header, Identity, KeyFile, Recipient, RecoveryPublicKey, SealOptions, SlotKind,
+    Address, FileKey, Flags, Header, Identity, KeyFile, Recipient, SealOptions, SlotKind,
 };
 
 use serde_json::json;
@@ -13,6 +14,7 @@ use serde_json::json;
 use crate::archive;
 use crate::cli::{InfoArgs, OpenArgs, SealArgs, VerifyArgs};
 use crate::config::Config;
+use crate::contacts;
 use crate::errors::{CliError, exit};
 use crate::fsops::{self, AtomicFile, Busy, Interruptible, exists};
 use crate::keycmd;
@@ -25,15 +27,13 @@ use crate::vault;
 const EXT: &str = "ombra";
 
 fn methods_label(methods: &[&str]) -> String {
-    let vault = methods.contains(&"vault");
     methods
         .iter()
         .map(|m| match *m {
             "password" => "mot de passe",
-            "recovery" if vault => "vos 12 mots",
             "recovery" => "clé de récupération",
-            "vault" => "votre coffre",
-            "address" => "adresse ombra",
+            "vault" => "votre coffre · vos 12 mots",
+            "address" => "adresse ombra (post-quantique)",
             _ => "fichier clé",
         })
         .collect::<Vec<_>>()
@@ -118,24 +118,16 @@ fn kind_name(kind: SlotKind) -> &'static str {
         SlotKind::Password => "password",
         SlotKind::Recovery => "recovery",
         SlotKind::KeyFile => "keyfile",
+        SlotKind::Address => "address",
     }
-}
-
-/// Relit l'adresse ombra d'un destinataire (`OMA1-...`).
-pub fn parse_address(text: &str) -> Result<RecoveryPublicKey, CliError> {
-    RecoveryPublicKey::from_address(text).map_err(|e| {
-        CliError::usage(
-            format!("adresse ombra invalide : {e}"),
-            "elle commence par OMA1- ; le destinataire l'obtient avec « Mon adresse » (ou ombra address)",
-        )
-    })
 }
 
 fn kind_label(kind: SlotKind) -> &'static str {
     match kind {
         SlotKind::Password => "mot de passe",
-        SlotKind::Recovery => "secours (12 mots) ou adresse ombra",
-        SlotKind::KeyFile => "coffre ou fichier clé",
+        SlotKind::Recovery => "clé de secours (X25519)",
+        SlotKind::KeyFile => "coffre et ses 12 mots, ou fichier clé",
+        SlotKind::Address => "adresse ombra (X25519 + ML-KEM-768)",
     }
 }
 
@@ -207,11 +199,26 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         .iter()
         .map(|p| secrets::load_key_file(p))
         .collect::<Result<_, _>>()?;
-    let addresses: Vec<RecoveryPublicKey> = args
-        .to
-        .iter()
-        .map(|a| parse_address(a))
-        .collect::<Result<_, _>>()?;
+    // Coffre déjà ouvert pour y lire un contact : son mot de passe n'est pas redemandé.
+    let mut opened: Option<Rc<vault::Opened>> = None;
+    let mut addresses: Vec<(String, Address)> = Vec::new();
+    for to in &args.to {
+        addresses.push(if contacts::looks_like_address(to) {
+            contacts::labelled(contacts::parse_address(to)?)
+        } else {
+            let vault = match &opened {
+                Some(o) => Rc::clone(o),
+                None => vault::unlock(ui, args.vault_password_file.as_deref())?,
+            };
+            let contact = contacts::find(&vault, to)?;
+            let found = (format!("pour {}", contact.name), contact.address.clone());
+            opened = Some(vault);
+            found
+        });
+    }
+    for path in &args.to_file {
+        addresses.push(contacts::labelled(contacts::read_file(path)?));
+    }
     // Coffre configuré, même si coffre.ombra a disparu : dans ce cas `vault::unlock` échoue et
     // propose la restauration, au lieu de se rabattre sur config.toml.
     let has_vault = vault::exists() || config.vault_fingerprint.is_some();
@@ -238,11 +245,15 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         protection.push(format!("{} fichier(s) clé", key_files.len()));
     }
     if !addresses.is_empty() {
-        protection.push(format!("{} adresse(s) ombra", addresses.len()));
+        protection.extend(addresses.iter().map(|(label, _)| label.clone()));
     }
     // Avec un coffre, config.toml n'est jamais une source de clé de récupération (il pourrait
     // être falsifié) : en mode coffre elle vient du coffre, en partage il n'y en a pas.
-    if has_vault {
+    // Pour une adresse non plus : X25519 seul annulerait sa résistance au quantique.
+    if !addresses.is_empty() && !has_vault && recovery.is_some() {
+        ui.warn("Votre clé de récupération n'est pas ajoutée : elle affaiblirait ce fichier. Gardez l'original.");
+    }
+    if has_vault || !addresses.is_empty() {
         recovery = None;
     }
 
@@ -252,7 +263,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
             args,
             plan.as_ref(),
             &output,
-            recovery.is_some() || (use_vault && !args.no_recovery),
+            recovery.is_some() || use_vault,
             use_vault,
             &protection,
         );
@@ -307,7 +318,12 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         ui.warn("Ce fichier ne s'ouvrira ni avec votre coffre ni avec vos 12 mots : seulement avec l'accès indiqué ci-dessus.");
     }
 
-    if recovery.is_none() && !args.no_recovery && !has_vault && ui.interactive() {
+    if recovery.is_none()
+        && !args.no_recovery
+        && !has_vault
+        && addresses.is_empty()
+        && ui.interactive()
+    {
         ui.warn("Aucune clé de récupération n'est configurée sur cet ordinateur.");
         ui.detail("Elle permet de récupérer vos fichiers si vous oubliez le mot de passe.");
         if ui.confirm(
@@ -319,11 +335,11 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     }
 
     let password: Option<Secret> = if use_vault {
-        let opened = vault::unlock(ui, args.vault_password_file.as_deref())?;
-        // La clé de récupération vient du coffre authentifié, jamais de config.toml.
-        if !args.no_recovery {
-            recovery = Some(opened.recovery.clone());
-        }
+        // Les 12 mots redonnent cette clé : un accès X25519 en plus serait le maillon faible.
+        let opened = match opened {
+            Some(o) => o,
+            None => vault::unlock(ui, args.vault_password_file.as_deref())?,
+        };
         key_files.push(opened.profile.clone());
         None
     } else if let Some(pf) = &args.password_file {
@@ -360,9 +376,9 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         methods.push("vault");
     }
     recipients.extend(key_files.iter().map(Recipient::KeyFile));
-    for address in &addresses {
+    for (_, address) in &addresses {
         methods.push("address");
-        recipients.push(Recipient::Recovery(address));
+        recipients.push(Recipient::Address(address));
     }
     if recipients.is_empty() {
         return Err(CliError::usage(
@@ -373,7 +389,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     if let Some(r) = &recovery {
         methods.push("recovery");
         recipients.push(Recipient::Recovery(r));
-    } else if !args.no_recovery && !has_vault {
+    } else if !args.no_recovery && !has_vault && addresses.is_empty() {
         ui.warn("Sans clé de récupération, un mot de passe ou fichier clé perdu signifie des données perdues définitivement.");
     }
 
@@ -511,7 +527,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
             Tone::Accent,
             &[
                 Row::text("Envoyez le fichier .ombra. Aucun mot de passe à transmettre : le coffre du destinataire l'ouvre."),
-                Row::text("Avant tout envoi sensible, vérifiez avec lui (appel, de vive voix) que l'adresse est bien la sienne."),
+                Row::text("Adresse jamais vérifiée ? Comparez d'abord son empreinte avec lui, au téléphone."),
             ],
         );
     }
@@ -1000,7 +1016,7 @@ pub fn info(ui: &Ui, args: &InfoArgs) -> Result<(), CliError> {
         Row::kv(
             "Format",
             format!(
-                "ombra v{} · XChaCha20-Poly1305 (STREAM) · Argon2id · X25519",
+                "ombra v{} · XChaCha20-Poly1305 (STREAM) · Argon2id",
                 header.version()
             ),
         ),
@@ -1052,6 +1068,19 @@ pub fn info(ui: &Ui, args: &InfoArgs) -> Result<(), CliError> {
             other => kind_label(other.kind()).to_string(),
         }));
     }
+    // Seul un accès X25519 sans ML-KEM est à la portée d'un futur ordinateur quantique.
+    let post_quantum = header
+        .slots()
+        .iter()
+        .all(|s| s.kind() != SlotKind::Recovery);
+    rows.push(Row::kv(
+        "Quantique",
+        if post_quantum {
+            "résistant"
+        } else {
+            "vulnérable à terme (clé de secours X25519) : ombra vault update DOSSIER"
+        },
+    ));
     rows.push(Row::Blank);
     rows.push(Row::note(
         "Aucun nom de fichier, aucune date ni aucun secret n'est lisible sans la clé.",
@@ -1066,6 +1095,7 @@ pub fn info(ui: &Ui, args: &InfoArgs) -> Result<(), CliError> {
         "format_version": header.version(), "suite": "xchacha20poly1305-stream-be32",
         "file_bytes": file_len, "content_bytes_approx": content, "chunk_size": header.chunk_size(), "chunks": chunks,
         "archive": header.flags().archive, "compressed": header.flags().compressed, "slots": slots,
+        "post_quantum": post_quantum,
     }));
     Ok(())
 }

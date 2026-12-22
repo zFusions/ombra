@@ -9,6 +9,7 @@ use crate::cli::{
     InfoArgs, KdfProfile, KeyCommand, OpenArgs, SealArgs, UnlockArgs, VaultCommand, VerifyArgs,
 };
 use crate::commands;
+use crate::contacts;
 use crate::doctor;
 use crate::errors::{CliError, exit};
 use crate::fsops;
@@ -19,7 +20,7 @@ use crate::setup;
 use crate::ui::Ui;
 use crate::vault;
 
-fn ask_existing_path(ui: &Ui, prompt: &str) -> Result<PathBuf, CliError> {
+pub fn ask_existing_path(ui: &Ui, prompt: &str) -> Result<PathBuf, CliError> {
     loop {
         let raw = ui.input(prompt, None)?;
         // Les terminaux ajoutent souvent des guillemets lors d'un glisser-déposer.
@@ -80,6 +81,7 @@ enum Action {
     NewWords,
     Update,
     Address,
+    Contacts,
     Integrate,
     Doctor,
     Passphrase,
@@ -124,6 +126,11 @@ fn main_menu(has_vault: bool) -> Vec<Item> {
             Action::Address,
             "Mon adresse",
             "pour recevoir un fichier sans mot de passe",
+        ));
+        items.push(Item(
+            Action::Contacts,
+            "Mes contacts",
+            "les personnes à qui j'envoie",
         ));
     } else {
         items.push(Item(
@@ -176,7 +183,7 @@ fn more_menu(has_vault: bool) -> Vec<Item> {
             Item(
                 Action::Update,
                 "Mettre à jour mes fichiers",
-                "après de nouveaux 12 mots",
+                "nouveaux 12 mots, protection quantique",
             ),
         ]);
     } else {
@@ -206,20 +213,6 @@ fn more_menu(has_vault: bool) -> Vec<Item> {
     items
 }
 
-/// Demande l'adresse ombra du destinataire (3 essais).
-fn ask_address(ui: &Ui) -> Result<String, CliError> {
-    let mut tries = 1;
-    loop {
-        let text = ui.input("Son adresse ombra (OMA1-...)", None)?;
-        match commands::parse_address(&text) {
-            Ok(_) => return Ok(text),
-            Err(e) if tries < 3 => ui.warn(&e.message),
-            Err(e) => return Err(e),
-        }
-        tries += 1;
-    }
-}
-
 /// « Pour qui ? » : options communes à tous les fichiers, `None` si l'utilisateur renonce.
 fn ask_recipient(ui: &Ui, several: bool) -> Result<Option<SealArgs>, CliError> {
     let mut args = SealArgs::new(PathBuf::new());
@@ -241,7 +234,7 @@ fn ask_recipient(ui: &Ui, several: bool) -> Result<Option<SealArgs>, CliError> {
             }
             return Ok(Some(args));
         }
-        Some(1) => args.to.push(ask_address(ui)?),
+        Some(1) => args.to.push(contacts::pick(ui)?),
         Some(_) => args.kdf = KdfProfile::Paranoid,
         None => return Ok(None),
     }
@@ -260,6 +253,7 @@ fn seal_one(ui: &Ui, mut args: SealArgs, path: PathBuf) -> Result<(), CliError> 
 }
 
 fn seal(ui: &Ui, path: PathBuf) -> Result<(), CliError> {
+    let _batch = vault::Batch::start();
     match ask_recipient(ui, false)? {
         Some(args) => seal_one(ui, args, path),
         None => Ok(()),
@@ -295,6 +289,7 @@ fn dropped_many(ui: &Ui, paths: &[PathBuf], sealed: usize) -> Result<(), CliErro
             "glissez d'un côté ceux à ouvrir, de l'autre ceux à chiffrer",
         ));
     }
+    let _batch = vault::Batch::start();
     let args = if sealed == 0 {
         match ask_recipient(ui, true)? {
             Some(args) => Some(args),
@@ -303,7 +298,6 @@ fn dropped_many(ui: &Ui, paths: &[PathBuf], sealed: usize) -> Result<(), CliErro
     } else {
         None
     };
-    let _batch = vault::Batch::start();
     let mut failed = 0u32;
     for (n, path) in paths.iter().enumerate() {
         ui.title(&format!("{}/{}  {}", n + 1, paths.len(), path.display()));
@@ -404,7 +398,14 @@ fn run_action(ui: &Ui, action: Action) -> Result<(), CliError> {
                 no_device_binding: false,
             },
         ),
-        Action::Address => setup::address(ui, None),
+        Action::Address => {
+            let out = ui.input(
+                "Fichier à créer, pour l'envoyer",
+                Some("mon-adresse-ombra.txt"),
+            )?;
+            setup::address(ui, Some(Path::new(out.trim())), None)
+        }
+        Action::Contacts => contacts::menu(ui),
         Action::Integrate => integrate::run(ui, false),
         Action::Update => {
             let folder = ask_existing_path(ui, "Dossier de vos fichiers .ombra")?;
@@ -451,6 +452,7 @@ fn title(action: Action) -> &'static str {
         Action::NewWords => "Nouveaux 12 mots",
         Action::Update => "Mettre à jour mes fichiers",
         Action::Address => "Mon adresse",
+        Action::Contacts => "Mes contacts",
         Action::Integrate => "Intégrer à Windows",
         Action::Doctor => "Diagnostic",
         Action::Passphrase => "Générer un mot de passe",

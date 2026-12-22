@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use ombra_core::{
-    Argon2Params, Error as CoreError, Header, Identity, KeyFile, Recipient, RecoveryPhrase,
-    RecoveryPublicKey, RecoverySecret, SealOptions, Slot,
+    Address, AddressSecret, Argon2Params, Error as CoreError, Header, Identity, KeyFile, Recipient,
+    RecoveryPhrase, RecoveryPublicKey, SealOptions, Slot,
 };
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -32,13 +32,24 @@ use crate::ui::Ui;
 
 const FILE_NAME: &str = "coffre.ombra";
 const MAX_TRIES: u32 = 3;
-/// Un coffre fait quelques centaines d'octets : au-delà, ce n'est pas un coffre ombra.
-const MAX_VAULT_SIZE: u64 = 64 * 1024;
+/// Au-delà, ce n'est pas un coffre ombra : quelques clés, et 2 Kio par contact.
+const MAX_VAULT_SIZE: u64 = 1024 * 1024;
+const MAX_CONTACTS: usize = 400;
+const CONTACT: &str = "contact ";
 const HEADER_LINE: &str = "# Coffre ombra v1. SECRET.";
 /// Profil le plus fort d'ombra : 1 Gio, 4 passes.
 pub const VAULT_KDF: Argon2Params = Argon2Params::PARANOID;
 
+/// Personne à qui envoyer des fichiers. Gardée dans le coffre chiffré et authentifié : aucun
+/// programme ne peut remplacer son adresse sans le mot de passe.
+#[derive(Clone)]
+pub struct Contact {
+    pub name: String,
+    pub address: Address,
+}
+
 /// Contenu déchiffré du coffre.
+#[derive(Clone)]
 pub struct Opened {
     /// Clé personnelle : ouvre les fichiers chiffrés avec le coffre.
     pub profile: KeyFile,
@@ -46,6 +57,10 @@ pub struct Opened {
     pub recovery: RecoveryPublicKey,
     /// Clés personnelles d'anciens 12 mots : elles ouvrent encore les fichiers d'avant.
     pub previous: Vec<KeyFile>,
+    pub contacts: Vec<Contact>,
+    /// Secret donné à Argon2id à l'ouverture : permet d'enregistrer un contact sans redemander
+    /// le mot de passe.
+    kdf_secret: Zeroizing<Vec<u8>>,
 }
 
 impl Opened {
@@ -58,11 +73,19 @@ impl Opened {
     }
 
     /// Secrets des adresses de partage de ce coffre, l'actuelle d'abord.
-    pub fn address_secrets(&self) -> Result<Vec<RecoverySecret>, CliError> {
+    pub fn address_secrets(&self) -> Result<Vec<AddressSecret>, CliError> {
         std::iter::once(&self.profile)
             .chain(&self.previous)
             .map(|k| k.address_secret().map_err(CliError::core))
             .collect()
+    }
+
+    /// Contact portant ce nom, sans tenir compte des majuscules.
+    pub fn contact(&self, name: &str) -> Option<&Contact> {
+        let wanted = secrets::nfc(name.trim()).to_lowercase();
+        self.contacts
+            .iter()
+            .find(|c| c.name.to_lowercase() == wanted)
     }
 
     /// Clés à garder quand ce coffre passe à de nouveaux 12 mots.
@@ -141,7 +164,9 @@ fn kdf_input(password: &[u8]) -> Result<Zeroizing<Vec<u8>>, CliError> {
 
 fn contents(opened: &Opened) -> Zeroizing<String> {
     // Capacité réservée d'avance : aucune réallocation ne laisse de copie non effacée.
-    let mut s = Zeroizing::new(String::with_capacity(256 + 96 * opened.previous.len()));
+    let mut s = Zeroizing::new(String::with_capacity(
+        256 + 96 * opened.previous.len() + 2400 * opened.contacts.len(),
+    ));
     s.push_str(HEADER_LINE);
     s.push('\n');
     for key in std::iter::once(&opened.profile).chain(&opened.previous) {
@@ -150,6 +175,13 @@ fn contents(opened: &Opened) -> Zeroizing<String> {
     }
     s.push_str(&opened.recovery.to_encoded());
     s.push('\n');
+    for c in &opened.contacts {
+        s.push_str(CONTACT);
+        s.push_str(&c.address.to_encoded());
+        s.push(' ');
+        s.push_str(&c.name);
+        s.push('\n');
+    }
     s
 }
 
@@ -164,6 +196,7 @@ fn parse(text: &str) -> Result<Opened, CliError> {
     let mut profile = None;
     let mut previous = Vec::new();
     let mut recovery = None;
+    let mut contacts = Vec::new();
     for line in text.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -177,6 +210,14 @@ fn parse(text: &str) -> Result<Opened, CliError> {
             }
         } else if line.starts_with("OMP1") && recovery.is_none() {
             recovery = Some(RecoveryPublicKey::from_encoded(line).map_err(|_| invalid())?);
+        } else if let Some((address, name)) = line
+            .strip_prefix(CONTACT)
+            .and_then(|rest| rest.split_once(' '))
+        {
+            contacts.push(Contact {
+                name: name.to_string(),
+                address: Address::from_encoded(address).map_err(|_| invalid())?,
+            });
         } else {
             return Err(invalid());
         }
@@ -186,6 +227,8 @@ fn parse(text: &str) -> Result<Opened, CliError> {
             profile,
             recovery,
             previous,
+            contacts,
+            kdf_secret: Zeroizing::default(),
         }),
         _ => Err(invalid()),
     }
@@ -245,7 +288,7 @@ fn read(kdf_secret: &[u8]) -> Result<Opened, CliError> {
     }
     let mut reader = std::io::Cursor::new(header.to_bytes()).chain(reader);
     // Capacité réservée d'avance : aucune réallocation ne laisse de copie non effacée.
-    let mut out = Zeroizing::new(Vec::with_capacity(4096));
+    let mut out = Zeroizing::new(Vec::with_capacity(usize::try_from(len).unwrap_or_default()));
     ombra_core::open(
         &[Identity::Password(kdf_secret)],
         &mut (&mut reader).take(MAX_VAULT_SIZE),
@@ -253,7 +296,10 @@ fn read(kdf_secret: &[u8]) -> Result<Opened, CliError> {
         &mut |_| {},
     )?;
     let text = std::str::from_utf8(&out).map_err(|_| invalid())?;
-    parse(text)
+    Ok(Opened {
+        kdf_secret: Zeroizing::new(kdf_secret.to_vec()),
+        ..parse(text)?
+    })
 }
 
 fn wrong_password() -> CliError {
@@ -279,19 +325,26 @@ thread_local! {
 }
 
 /// Tant que ce garde existe, le mot de passe du coffre n'est demandé qu'une fois. Les clés sont
-/// effacées de la mémoire à la fin du lot.
-pub struct Batch(());
+/// effacées de la mémoire à la fin du lot. Un lot ouvert dans un autre se fond dans le premier.
+pub struct Batch {
+    outermost: bool,
+}
 
 impl Batch {
     pub fn start() -> Self {
-        BATCH.set((true, None));
-        Self(())
+        let outermost = BATCH.with_borrow(|b| !b.0);
+        if outermost {
+            BATCH.set((true, None));
+        }
+        Self { outermost }
     }
 }
 
 impl Drop for Batch {
     fn drop(&mut self) {
-        BATCH.set((false, None));
+        if self.outermost {
+            BATCH.set((false, None));
+        }
     }
 }
 
@@ -301,12 +354,37 @@ pub fn unlock(ui: &Ui, password_file: Option<&Path>) -> Result<Rc<Opened>, CliEr
         return Ok(opened);
     }
     let opened = Rc::new(ask_and_open(ui, password_file)?);
+    remember(&opened);
+    Ok(opened)
+}
+
+/// Pendant un lot, garde le coffre ouvert pour la suite.
+fn remember(opened: &Rc<Opened>) {
     BATCH.with_borrow_mut(|b| {
         if b.0 {
-            b.1 = Some(Rc::clone(&opened));
+            b.1 = Some(Rc::clone(opened));
         }
     });
-    Ok(opened)
+}
+
+/// Enregistre le carnet de contacts. Le mot de passe et les clés du coffre ne changent pas.
+pub fn save_contacts(ui: &Ui, opened: &Opened, contacts: Vec<Contact>) -> Result<(), CliError> {
+    if contacts.len() > MAX_CONTACTS {
+        return Err(CliError::usage(
+            format!("{MAX_CONTACTS} contacts au maximum"),
+            "supprimez-en avec ombra contact remove NOM",
+        ));
+    }
+    let updated = Rc::new(Opened {
+        contacts,
+        ..opened.clone()
+    });
+    let spinner = ui.spinner("Enregistrement du coffre…");
+    let res = write(&updated, &updated.kdf_secret, || Ok(()));
+    spinner.finish_and_clear();
+    res?;
+    remember(&updated);
+    Ok(())
 }
 
 fn ask_and_open(ui: &Ui, password_file: Option<&Path>) -> Result<Opened, CliError> {
@@ -369,17 +447,20 @@ fn attempt_one(ui: &Ui, password: &str) -> Result<Option<Opened>, CliError> {
 
 /// Installe le coffre à partir des 12 mots. Utilisé à la création, à la restauration et en cas
 /// d'oubli du mot de passe. Avec `Binding::Device`, un nouveau secret d'appareil est créé.
-/// `previous` : clés de l'ancien coffre à garder, si on a pu l'ouvrir.
+/// `previous` et `contacts` : ce qu'on garde de l'ancien coffre, si on a pu l'ouvrir.
 pub fn install(
     phrase: &RecoveryPhrase,
     password: &Secret,
     binding: Binding,
     previous: Vec<KeyFile>,
+    contacts: Vec<Contact>,
 ) -> Result<PathBuf, CliError> {
     let opened = Opened {
         profile: phrase.profile_key()?,
         recovery: phrase.recovery_secret()?.public_key(),
         previous,
+        contacts,
+        kdf_secret: Zeroizing::default(),
     };
     let fp = fingerprint(&opened.recovery);
     let device_secret = match binding {
@@ -513,6 +594,11 @@ mod tests {
                 profile: phrase.profile_key()?,
                 recovery: phrase.recovery_secret()?.public_key(),
                 previous,
+                contacts: vec![Contact {
+                    name: "Léo du 3e".into(),
+                    address: phrase.profile_key()?.address_secret()?.address(),
+                }],
+                kdf_secret: Zeroizing::default(),
             })
         };
         let encoded = |o: &Opened| o.profile.to_encoded().to_string();
@@ -529,6 +615,10 @@ mod tests {
             .map(|k| k.to_encoded().to_string())
             .collect();
         assert_eq!(kept, [first_key]);
+        // Le carnet survit, et se cherche sans tenir compte des majuscules ni des espaces.
+        let found = reread.contact(" LÉO DU 3E ").map(|c| &c.address);
+        assert!(found.is_some() && found == second.contacts.first().map(|c| &c.address));
+        assert!(reread.contact("Léo").is_none());
         Ok(())
     }
 }

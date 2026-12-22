@@ -2,6 +2,8 @@
 
 use std::io::{ErrorKind, Read};
 
+use x_wing::CIPHERTEXT_SIZE;
+
 use crate::error::{Error, Result};
 use crate::kdf::Argon2Params;
 
@@ -9,7 +11,7 @@ use crate::kdf::Argon2Params;
 pub const MAGIC: [u8; 8] = [0x89, b'O', b'M', b'B', b'\r', b'\n', 0x1A, b'\n'];
 /// Seule version de format connue.
 pub const FORMAT_VERSION: u16 = 1;
-/// Suite 1 : XChaCha20-Poly1305 / STREAM-BE32, HKDF-SHA256, HMAC-SHA256, Argon2id, X25519.
+/// Suite 1 : XChaCha20-Poly1305 / STREAM-BE32, HKDF-SHA256, HMAC-SHA256, Argon2id, X25519, X-Wing.
 pub const SUITE_V1: u16 = 0x0001;
 /// Taille de bloc minimale (2^16 = 64 Kio).
 pub const MIN_CHUNK_LOG2: u8 = 16;
@@ -30,10 +32,13 @@ const FLAGS_KNOWN: u8 = FLAG_ARCHIVE | FLAG_COMPRESSED;
 const SLOT_PASSWORD: u8 = 0x01;
 const SLOT_RECOVERY: u8 = 0x02;
 const SLOT_KEYFILE: u8 = 0x03;
+const SLOT_ADDRESS: u8 = 0x04;
 
 const SLOT_PASSWORD_LEN: u16 = 4 + 4 + 1 + 16 + 24 + 48;
 const SLOT_RECOVERY_LEN: u16 = 32 + 24 + 48;
 const SLOT_KEYFILE_LEN: u16 = 16 + 24 + 48;
+const SLOT_ADDRESS_LEN: u16 = 1120 + 24 + 48;
+const _: () = assert!(CIPHERTEXT_SIZE == 1120);
 
 /// Indicateurs de contenu (authentifiés).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,6 +81,8 @@ pub enum SlotKind {
     Recovery,
     /// Fichier clé de 256 bits.
     KeyFile,
+    /// Adresse de partage (X-Wing, résistante au quantique).
+    Address,
 }
 
 /// Emplacement de clé : la clé de fichier enveloppée pour une méthode d'accès.
@@ -110,6 +117,15 @@ pub enum Slot {
         /// Clé de fichier chiffrée et son tag.
         wrapped: [u8; WRAPPED_LEN],
     },
+    /// Adresse de partage.
+    Address {
+        /// Chiffré X-Wing (ML-KEM-768 puis X25519).
+        ciphertext: Box<[u8; CIPHERTEXT_SIZE]>,
+        /// Nonce XChaCha20-Poly1305.
+        nonce: [u8; 24],
+        /// Clé de fichier chiffrée et son tag.
+        wrapped: [u8; WRAPPED_LEN],
+    },
 }
 
 impl Slot {
@@ -120,6 +136,7 @@ impl Slot {
             Self::Password { .. } => SlotKind::Password,
             Self::Recovery { .. } => SlotKind::Recovery,
             Self::KeyFile { .. } => SlotKind::KeyFile,
+            Self::Address { .. } => SlotKind::Address,
         }
     }
 
@@ -128,6 +145,7 @@ impl Slot {
             Self::Password { .. } => SLOT_PASSWORD,
             Self::Recovery { .. } => SLOT_RECOVERY,
             Self::KeyFile { .. } => SLOT_KEYFILE,
+            Self::Address { .. } => SLOT_ADDRESS,
         }
     }
 
@@ -157,6 +175,12 @@ impl Slot {
                 out.extend_from_slice(salt);
                 out.extend_from_slice(nonce);
             }
+            Self::Address {
+                ciphertext, nonce, ..
+            } => {
+                out.extend_from_slice(ciphertext.as_slice());
+                out.extend_from_slice(nonce);
+            }
         }
         out
     }
@@ -171,7 +195,8 @@ impl Slot {
         match self {
             Self::Password { nonce, .. }
             | Self::Recovery { nonce, .. }
-            | Self::KeyFile { nonce, .. } => nonce,
+            | Self::KeyFile { nonce, .. }
+            | Self::Address { nonce, .. } => nonce,
         }
     }
 
@@ -179,7 +204,8 @@ impl Slot {
         match self {
             Self::Password { wrapped, .. }
             | Self::Recovery { wrapped, .. }
-            | Self::KeyFile { wrapped, .. } => wrapped,
+            | Self::KeyFile { wrapped, .. }
+            | Self::Address { wrapped, .. } => wrapped,
         }
     }
 
@@ -187,7 +213,8 @@ impl Slot {
         match self {
             Self::Password { wrapped, .. }
             | Self::Recovery { wrapped, .. }
-            | Self::KeyFile { wrapped, .. } => *wrapped = value,
+            | Self::KeyFile { wrapped, .. }
+            | Self::Address { wrapped, .. } => *wrapped = value,
         }
     }
 
@@ -196,6 +223,7 @@ impl Slot {
             Self::Password { .. } => SLOT_PASSWORD_LEN,
             Self::Recovery { .. } => SLOT_RECOVERY_LEN,
             Self::KeyFile { .. } => SLOT_KEYFILE_LEN,
+            Self::Address { .. } => SLOT_ADDRESS_LEN,
         };
         out.push(self.type_byte());
         out.extend_from_slice(&len.to_be_bytes());
@@ -362,6 +390,7 @@ impl Header {
             SLOT_PASSWORD => SLOT_PASSWORD_LEN,
             SLOT_RECOVERY => SLOT_RECOVERY_LEN,
             SLOT_KEYFILE => SLOT_KEYFILE_LEN,
+            SLOT_ADDRESS => SLOT_ADDRESS_LEN,
             other => return Err(Error::UnsupportedSlot(other)),
         };
         if len != expected {
@@ -384,6 +413,11 @@ impl Header {
             }
             SLOT_RECOVERY => Slot::Recovery {
                 ephemeral: read_array(r)?,
+                nonce: read_array(r)?,
+                wrapped: read_array(r)?,
+            },
+            SLOT_ADDRESS => Slot::Address {
+                ciphertext: Box::new(read_array(r)?),
                 nonce: read_array(r)?,
                 wrapped: read_array(r)?,
             },

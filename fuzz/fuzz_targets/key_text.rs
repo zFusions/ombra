@@ -1,7 +1,7 @@
 //! Décodage des clés texte saisies par l'utilisateur : jamais de panique.
 #![no_main]
 
-use ombra_core::{KeyFile, RecoveryPublicKey, RecoverySecret};
+use ombra_core::{Address, KeyFile, RecoveryPublicKey, RecoverySecret};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -10,5 +10,6 @@ fuzz_target!(|data: &[u8]| {
         let _ = RecoveryPublicKey::from_encoded(text);
         let _ = KeyFile::from_encoded(text);
         let _ = KeyFile::from_file_contents(text);
+        let _ = Address::from_file_contents(text);
     }
 });

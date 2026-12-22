@@ -1,8 +1,8 @@
 //! Rassemble les secrets de déverrouillage et ouvre un en-tête, avec nouvelles tentatives.
 
 use ombra_core::{
-    Argon2Params, Error as CoreError, FileKey, Header, Identity, KeyFile, RecoverySecret, Slot,
-    SlotKind,
+    AddressSecret, Argon2Params, Error as CoreError, FileKey, Header, Identity, KeyFile,
+    RecoverySecret, Slot, SlotKind,
 };
 use zeroize::Zeroizing;
 
@@ -19,12 +19,14 @@ struct Unlockers {
     passwords: Vec<Secret>,
     key_files: Vec<KeyFile>,
     recovery: Vec<RecoverySecret>,
+    addresses: Vec<AddressSecret>,
 }
 
 impl Unlockers {
     fn identities(&self) -> Vec<Identity<'_>> {
         let mut ids: Vec<Identity<'_>> = self.key_files.iter().map(Identity::KeyFile).collect();
         ids.extend(self.recovery.iter().map(Identity::Recovery));
+        ids.extend(self.addresses.iter().map(Identity::Address));
         ids.extend(
             self.passwords
                 .iter()
@@ -47,7 +49,7 @@ impl Unlockers {
         self.recovery.push(input.secret);
         if let Some(profile) = input.profile {
             // Les 12 mots ouvrent aussi les fichiers reçus par adresse.
-            self.recovery.push(profile.address_secret()?);
+            self.addresses.push(profile.address_secret()?);
             self.key_files.push(profile);
         }
         Ok(())
@@ -124,17 +126,14 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
     if u.is_empty()
         && !args.no_vault
         && vault_usable
-        && (has(header, SlotKind::KeyFile)
-            // Fichier envoyé à une adresse. Avec un mot de passe, l'accès X25519 est une ancienne
-            // clé de récupération : demander directement le mot de passe du fichier.
-            || has(header, SlotKind::Recovery) && !has(header, SlotKind::Password))
+        && (has(header, SlotKind::KeyFile) || has(header, SlotKind::Address))
         && vault::exists()
     {
         let opened = vault::unlock(ui, args.vault_password_file.as_deref())?;
         let spinner = ui.spinner("Vérification de la clé…");
         let addresses = opened.address_secrets()?;
         let mut ids = opened.identities();
-        ids.extend(addresses.iter().map(Identity::Recovery));
+        ids.extend(addresses.iter().map(Identity::Address));
         let result = header.unlock(&ids);
         spinner.finish_and_clear();
         match result {
@@ -158,16 +157,14 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
             let typed = Zeroizing::new(ui.secret("Mot de passe du fichier", None)?);
             u.passwords.extend(secrets::variants(&typed));
             prompted = true;
-        } else if has(header, SlotKind::Recovery) {
+        } else {
             ui.info("Ce fichier est réservé à une seule personne : celle qui l'a chiffré, ou celle dont l'adresse ombra a été choisie.");
             ui.detail("C'est vous ? Tapez vos 12 mots de secours.");
             ui.detail("Sinon, demandez à l'expéditeur de le rechiffrer avec « Pour quelqu'un ». Ne lui demandez jamais ses 12 mots.");
+            if has(header, SlotKind::KeyFile) {
+                ui.detail("Protégé par un fichier clé ? Relancez avec -k CHEMIN_DU_FICHIER_CLÉ.");
+            }
             u.add_recovery(prompt_recovery(ui)?)?;
-        } else {
-            return Err(CliError::usage(
-                "ce fichier ne s'ouvre qu'avec un fichier clé",
-                "ajoutez -k CHEMIN_DU_FICHIER_CLÉ",
-            ));
         }
     }
 

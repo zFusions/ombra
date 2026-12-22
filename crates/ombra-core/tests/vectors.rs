@@ -25,6 +25,7 @@ fn tous_les_vecteurs_s_ouvrent() {
         let sealed = std::fs::read(dir.join(format!("{name}.ombra"))).unwrap();
         let rec;
         let kf;
+        let address;
         let id = match *kind {
             "password" => Identity::Password(secret.as_bytes()),
             "recovery" => {
@@ -35,6 +36,13 @@ fn tous_les_vecteurs_s_ouvrent() {
                 kf = KeyFile::from_encoded(secret).unwrap();
                 Identity::KeyFile(&kf)
             }
+            "address" => {
+                address = KeyFile::from_encoded(secret)
+                    .unwrap()
+                    .address_secret()
+                    .unwrap();
+                Identity::Address(&address)
+            }
             other => panic!("méthode inconnue {other}"),
         };
         let mut out = Vec::new();
@@ -42,5 +50,5 @@ fn tous_les_vecteurs_s_ouvrent() {
         assert_eq!(hex::encode(Sha256::digest(&out)), *sum, "{name}/{kind}");
         count += 1;
     }
-    assert_eq!(count, 6);
+    assert_eq!(count, 7);
 }

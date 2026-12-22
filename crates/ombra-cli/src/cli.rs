@@ -37,7 +37,7 @@ Exemples :
   ombra seal photo.jpg   crée photo.jpg.ombra (mot de passe demandé)
   ombra seal Projets -o /sauvegarde/projets.ombra --compress
   ombra seal rapport.pdf -k ma.key --no-password
-  ombra seal photo.jpg --to OMA1-...   pour quelqu'un, sans mot de passe à transmettre
+  ombra seal photo.jpg --to Léo   pour un contact, sans mot de passe à transmettre
   tar -c dossier | ombra seal - -o dossier.tar.ombra --password-file mdp.txt
 
 Le nom des fichiers, leurs dates et leur arborescence sont chiffrés avec le contenu.";
@@ -130,10 +130,16 @@ pub enum Command {
     Setup,
     /// Affiche votre adresse ombra : donnez-la pour recevoir des fichiers sans mot de passe.
     Address {
+        /// Écrit l'adresse dans ce fichier, à envoyer tel quel.
+        #[arg(short, long, value_name = "FICHIER")]
+        output: Option<PathBuf>,
         /// Lit le mot de passe du coffre dans ce fichier (scripts).
         #[arg(long, value_name = "FICHIER")]
         vault_password_file: Option<PathBuf>,
     },
+    /// Gère vos contacts, gardés dans votre coffre chiffré.
+    #[command(subcommand)]
+    Contact(ContactCommand),
     /// Windows : ouvre les .ombra d'un double-clic et ajoute ombra au clic droit.
     Integrate {
         /// Retire l'intégration.
@@ -224,9 +230,12 @@ pub struct SealArgs {
     /// Lit le mot de passe dans ce fichier (première ligne).
     #[arg(long, value_name = "FICHIER")]
     pub password_file: Option<PathBuf>,
-    /// Chiffre pour l'adresse ombra d'une autre personne (`OMA1-...`). Option répétable.
-    #[arg(long, value_name = "ADRESSE")]
+    /// Chiffre pour une autre personne : nom d'un contact, ou adresse `OMA1-...`. Option répétable.
+    #[arg(long, value_name = "CONTACT")]
     pub to: Vec<String>,
+    /// Chiffre pour l'adresse contenue dans ce fichier. Option répétable.
+    #[arg(long, value_name = "FICHIER")]
+    pub to_file: Vec<PathBuf>,
     /// N'ajoute pas d'accès par mot de passe (un fichier clé est alors requis).
     #[arg(long)]
     pub no_password: bool,
@@ -272,6 +281,7 @@ impl SealArgs {
             key_files: Vec::new(),
             password_file: None,
             to: Vec::new(),
+            to_file: Vec::new(),
             no_password: false,
             vault_password_file: None,
             no_vault: false,
@@ -339,6 +349,38 @@ pub struct VerifyArgs {
     pub unlock: UnlockArgs,
 }
 
+/// Sous-commandes de `contact`.
+#[derive(Debug, Subcommand)]
+pub enum ContactCommand {
+    /// Enregistre l'adresse ombra d'une personne.
+    Add {
+        /// Nom du contact.
+        #[arg(value_name = "NOM")]
+        name: String,
+        /// Fichier adresse reçu, ou adresse `OMA1-...`.
+        #[arg(value_name = "ADRESSE")]
+        address: String,
+        /// Lit le mot de passe du coffre dans ce fichier.
+        #[arg(long, value_name = "FICHIER")]
+        vault_password_file: Option<PathBuf>,
+    },
+    /// Liste vos contacts et leur empreinte.
+    List {
+        /// Lit le mot de passe du coffre dans ce fichier.
+        #[arg(long, value_name = "FICHIER")]
+        vault_password_file: Option<PathBuf>,
+    },
+    /// Supprime un contact.
+    Remove {
+        /// Nom du contact.
+        #[arg(value_name = "NOM")]
+        name: String,
+        /// Lit le mot de passe du coffre dans ce fichier.
+        #[arg(long, value_name = "FICHIER")]
+        vault_password_file: Option<PathBuf>,
+    },
+}
+
 /// Sous-commandes de `vault`.
 #[derive(Debug, Subcommand)]
 pub enum VaultCommand {
@@ -353,7 +395,8 @@ pub enum VaultCommand {
         #[arg(long, value_name = "FICHIER")]
         password_file: Option<PathBuf>,
     },
-    /// Après de nouveaux 12 mots : met à jour les anciens fichiers .ombra d'un dossier.
+    /// Met à jour les anciens fichiers .ombra d'un dossier : après de nouveaux 12 mots, ou pour les
+    /// rendre résistants au quantique (fichiers d'avant la version 0.2).
     Update {
         /// Dossier à parcourir (sous-dossiers compris).
         #[arg(value_name = "DOSSIER")]

@@ -29,8 +29,11 @@ suffisent.
   tronqué ou piégé est refusé, et aucune donnée partielle n'est laissée sur le disque.
 - **12 mots de secours**, notés une fois sur papier, rouvrent vos fichiers si vous oubliez le mot
   de passe ou perdez l'ordinateur.
-- **Partage sans mot de passe** : chiffrez pour l'adresse ombra d'une personne, son coffre ouvre le
-  fichier.
+- **Partage sans mot de passe** : chiffrez « pour Léo », son coffre ouvre le fichier. Vos contacts sont
+  gardés dans votre coffre chiffré.
+- **Résistant aux ordinateurs quantiques** : le partage combine X25519 et ML-KEM-768 (X-Wing), le
+  coffre n'utilise que des clés symétriques de 256 bits. La partie ML-KEM n'est pas encore auditée ; si
+  elle cédait, X25519 protégerait encore.
 - **Les noms et dates sont chiffrés**, pas seulement le contenu.
 - **Pour les scripts aussi** : options complètes, `--json`, codes de sortie stables, aucun secret
   sur la sortie standard.
@@ -101,9 +104,10 @@ Ensuite, chiffrer et déchiffrer ne demandent que ce mot de passe :
 ombra setup                    # crée le coffre, ou de nouveaux 12 mots s'il existe déjà
 ombra seal Documents           # crée Documents.ombra, protégé par votre coffre
 ombra seal photo.jpg --no-vault  # mot de passe dédié, pour envoyer le fichier à quelqu'un
-ombra address                  # votre adresse, à donner pour recevoir des fichiers
-ombra seal photo.jpg --to OMA1-...  # pour l'adresse d'une autre personne
-ombra vault update Documents   # après de nouveaux 12 mots : met à jour les anciens fichiers
+ombra address -o moi.txt       # votre adresse, à donner pour recevoir des fichiers
+ombra contact add Léo leo.txt  # enregistre l'adresse reçue de Léo
+ombra seal photo.jpg --to Léo  # Léo l'ouvre avec son coffre
+ombra vault update Documents   # met à jour les anciens fichiers (nouveaux 12 mots, quantique)
 ombra vault password           # change le mot de passe du coffre
 ombra vault restore            # mot de passe oublié ou nouvel ordinateur : vos 12 mots
 ombra open Documents.ombra     # restaure Documents/ après vérification complète

@@ -106,11 +106,14 @@ them. A copy that was already stolen can still be read by anyone who knows the o
 
 The recipient must have created a vault (part 3).
 
-1. They choose **"Mon adresse"** (my address) and send you the line starting with `OMA1-`. It is not
-   secret.
-2. Check with them by phone that it is really theirs.
-3. Menu: **"Chiffrer"**, drop the file, **"Pour quelqu'un, avec son adresse ombra"**, paste the address.
+1. They choose **"Mon adresse"** (my address) and send you the small file it creates. It is not secret.
+2. Menu: **"Chiffrer"**, drop your file, **"Pour quelqu'un, avec son adresse ombra"**, then drop theirs.
+3. ombra shows a **fingerprint** ("Empreinte"). Call them: their "Mon adresse" screen must show the
+   same one. Give them a name: next time, just pick it from the list.
 4. Send the `.ombra` file: they open it with their vault password. No password to pass on.
+
+**"Mes contacts"** (my contacts) lets you add or remove people. After a forgotten password, the 12 words
+bring your files back, but contacts must be added again.
 
 ### With a password
 

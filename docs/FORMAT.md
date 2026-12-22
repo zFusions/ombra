@@ -89,6 +89,22 @@ salt (16) || nonce (24) || wrapped (48)
 KEK = HKDF(salt, ikm = clé de 32 octets, info = "ombra/v1/keyfile")
 ```
 
+### 0x04 : adresse de partage X-Wing (len = 1192)
+
+```
+ct (1120) || nonce (24) || wrapped (48)
+KEK = HKDF(salt vide, ikm = ss, info = "ombra/v1/address")
+```
+
+`(ct, ss) = X-Wing.Encapsulate(adresse)`, avec 64 octets d'aléa neufs. X-Wing
+(`draft-connolly-cfrg-xwing-kem`) combine ML-KEM-768 et X25519 : il faut casser **les deux** pour
+retrouver `ss`. `ct` est authentifié par `aad`. À la lecture, un secret X25519 nul est refusé.
+
+Un fichier ne contient **jamais** à la fois un emplacement `0x04` et un emplacement `0x02` : l'accès
+X25519 seul annulerait la résistance au quantique. Cette règle s'impose à l'écriture.
+
+Emplacement ajouté dans ombra 0.2 : une version antérieure refuse ces fichiers (type inconnu).
+
 ## 5. Authentification de l'en-tête
 
 ```
@@ -152,7 +168,11 @@ emplacement temporaire et ne le rendre visible qu'en cas de succès total.
 | `OMR1` | secret de récupération X25519 (secret) |
 | `OMP1` | clé publique de récupération (publique) |
 | `OMK1` | fichier clé (secret) |
-| `OMA1` | adresse de partage X25519 (publique) |
+| `OMA1` | adresse de partage X-Wing (publique, 1216 octets) |
+
+Une adresse suit la même règle avec 1216 octets au lieu de 32, sans groupes (1956 caractères). Dans un
+fichier adresse, les lignes `#` et les retours à la ligne sont ignorés. Son **empreinte**, à comparer de
+vive voix, est `Base32(SHA-256("ombra/v1/address-fingerprint" || clé)[0..15])` en groupes de 4.
 
 À la lecture : espaces, `-` et `_` ignorés, casse ignorée ; après le préfixe, `0`, `1` et `8` sont lus
 `O`, `I` et `B`.
@@ -179,11 +199,12 @@ Le coffre n'introduit aucune primitive nouvelle : il réutilise le format v1.
   - `info = "ombra/v1/recovery-secret"` donne le secret X25519 de récupération ; sa clé publique
     est enregistrée dans `config.toml`.
   L'entropie étant élevée, aucune dérivation lente n'est nécessaire.
-- **Adresse de partage** : `HKDF(salt vide, clé personnelle, "ombra/v1/address-secret")` donne un
-  secret X25519 distinct du secret de récupération ; sa clé publique est l'adresse `OMA1-...`.
-  Chiffrer pour une adresse crée un emplacement `0x02` ordinaire : le format ne change pas, et un
-  lecteur v1 peut l'ouvrir s'il dispose du secret. Dérivée de la clé personnelle, elle se retrouve
-  à partir des 12 mots.
+- **Fichiers du coffre** : un seul emplacement `0x03`, avec la clé personnelle. Avant la version 0.2,
+  ils avaient aussi un emplacement `0x02`, inutile (les 12 mots redonnent la clé personnelle) et seul
+  vulnérable au quantique ; `ombra vault update` le retire.
+- **Adresse de partage** : `HKDF(salt vide, clé personnelle, "ombra/v1/address-secret")` donne les 32
+  octets de la clé secrète X-Wing. L'adresse se retrouve donc à partir des 12 mots.
+- **Contacts** : lignes `contact OMA1-... Nom` dans le coffre, donc chiffrées et authentifiées.
 - **Clés précédentes** : après de nouveaux 12 mots, le coffre contient plusieurs lignes `OMK1-...` ;
   la première est l'actuelle, les suivantes ne servent qu'à ouvrir les anciens fichiers.
 - **Fichier `coffre.ombra`** (à côté de `config.toml`) : un fichier ombra v1 ordinaire dont le

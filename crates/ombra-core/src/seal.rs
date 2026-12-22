@@ -15,7 +15,7 @@ use crate::header::{
     DEFAULT_CHUNK_LOG2, Flags, Header, MAX_CHUNK_LOG2, MAX_SLOTS, MIN_CHUNK_LOG2, Slot, WRAPPED_LEN,
 };
 use crate::kdf::Argon2Params;
-use crate::keys::{KeyFile, RecoveryPublicKey, RecoverySecret};
+use crate::keys::{Address, AddressSecret, KeyFile, RecoveryPublicKey, RecoverySecret};
 use crate::rand::{OsRandom, RandomSource};
 use crate::stream::{self, HashingWriter, StructureReport};
 
@@ -25,6 +25,7 @@ const INFO_HEADER_MAC: &[u8] = b"ombra/v1/header-mac";
 const INFO_PAYLOAD: &[u8] = b"ombra/v1/payload";
 const INFO_RECOVERY: &[u8] = b"ombra/v1/recovery";
 const INFO_KEYFILE: &[u8] = b"ombra/v1/keyfile";
+const INFO_ADDRESS_SLOT: &[u8] = b"ombra/v1/address";
 const AAD_SLOT: &[u8] = b"ombra/v1/slot";
 
 pub(crate) fn hkdf32(salt: Option<&[u8]>, ikm: &[u8], info: &[u8]) -> Result<Key32> {
@@ -77,6 +78,8 @@ pub enum Recipient<'a> {
     Recovery(&'a RecoveryPublicKey),
     /// Fichier clé.
     KeyFile(&'a KeyFile),
+    /// Adresse de partage. Ne se combine pas avec [`Recipient::Recovery`].
+    Address(&'a Address),
 }
 
 impl fmt::Debug for Recipient<'_> {
@@ -85,6 +88,7 @@ impl fmt::Debug for Recipient<'_> {
             Self::Password { params, .. } => write!(f, "Recipient::Password([masqué], {params:?})"),
             Self::Recovery(p) => write!(f, "Recipient::Recovery({p:?})"),
             Self::KeyFile(_) => f.write_str("Recipient::KeyFile([masqué])"),
+            Self::Address(a) => write!(f, "Recipient::Address({a:?})"),
         }
     }
 }
@@ -97,6 +101,8 @@ pub enum Identity<'a> {
     Recovery(&'a RecoverySecret),
     /// Fichier clé.
     KeyFile(&'a KeyFile),
+    /// Secret d'une adresse de partage.
+    Address(&'a AddressSecret),
 }
 
 impl fmt::Debug for Identity<'_> {
@@ -105,6 +111,7 @@ impl fmt::Debug for Identity<'_> {
             Self::Password(_) => "Identity::Password([masqué])",
             Self::Recovery(_) => "Identity::Recovery([masqué])",
             Self::KeyFile(_) => "Identity::KeyFile([masqué])",
+            Self::Address(_) => "Identity::Address([masqué])",
         })
     }
 }
@@ -245,6 +252,17 @@ fn make_slot(recipient: &Recipient<'_>, fk: &FileKey, rng: &mut dyn RandomSource
                 kek,
             )
         }
+        Recipient::Address(address) => {
+            let (ciphertext, shared) = address.encapsulate(rng)?;
+            (
+                Slot::Address {
+                    ciphertext: Box::new(ciphertext),
+                    nonce,
+                    wrapped: [0; WRAPPED_LEN],
+                },
+                hkdf32(None, shared.as_ref(), INFO_ADDRESS_SLOT)?,
+            )
+        }
     };
     let wrapped = wrap_key(&kek, &nonce, &slot_aad(&slot), fk)?;
     slot.set_wrapped(wrapped);
@@ -273,14 +291,7 @@ pub(crate) fn seal_with_rng<R: Read + ?Sized, W: Write>(
     progress: &mut dyn FnMut(u64),
     rng: &mut dyn RandomSource,
 ) -> Result<SealSummary> {
-    if recipients.is_empty() {
-        return Err(Error::InvalidParams(
-            "au moins une méthode d'accès est requise",
-        ));
-    }
-    if recipients.len() > MAX_SLOTS {
-        return Err(Error::InvalidParams("8 méthodes d'accès au maximum"));
-    }
+    check_recipients(recipients)?;
     if !(MIN_CHUNK_LOG2..=MAX_CHUNK_LOG2).contains(&options.chunk_log2) {
         return Err(Error::InvalidParams("taille de bloc hors limites"));
     }
@@ -342,6 +353,12 @@ impl Header {
                     }
                     (Identity::KeyFile(kf), Slot::KeyFile { salt, .. }) => {
                         hkdf32(Some(salt), kf.bytes(), INFO_KEYFILE)?
+                    }
+                    (Identity::Address(secret), Slot::Address { ciphertext, .. }) => {
+                        let Some(shared) = secret.decapsulate(ciphertext) else {
+                            continue;
+                        };
+                        hkdf32(None, shared.as_ref(), INFO_ADDRESS_SLOT)?
                     }
                     _ => continue,
                 };
@@ -467,6 +484,18 @@ fn check_recipients(recipients: &[Recipient<'_>]) -> Result<()> {
     }
     if recipients.len() > MAX_SLOTS {
         return Err(Error::InvalidParams("8 méthodes d'accès au maximum"));
+    }
+    // Un seul accès X25519 suffirait à un ordinateur quantique : il annulerait l'adresse.
+    if recipients
+        .iter()
+        .any(|r| matches!(r, Recipient::Address(_)))
+        && recipients
+            .iter()
+            .any(|r| matches!(r, Recipient::Recovery(_)))
+    {
+        return Err(Error::InvalidParams(
+            "une adresse ombra ne se combine pas avec une clé de récupération X25519",
+        ));
     }
     Ok(())
 }

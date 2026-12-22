@@ -32,7 +32,7 @@ Chaque correction est couverte par un test de non-régression.
 
 | Exigence | Statut | Preuve |
 |---|---|---|
-| Aucune cryptographie inventée | ✅ | RustCrypto (`chacha20poly1305`, `aead-stream`, `argon2`, `hkdf`, `hmac`, `sha2`) et `x25519-dalek` ; ombra ne fait qu'assembler des constructions publiées (STREAM, HKDF, encapsulation de clé AEAD) |
+| Aucune cryptographie inventée | ✅ | RustCrypto (`chacha20poly1305`, `aead-stream`, `argon2`, `hkdf`, `hmac`, `sha2`) et `x25519-dalek`, `x-wing` et `ml-kem` (non auditées, vecteurs officiels vérifiés) ; ombra ne fait qu'assembler des constructions publiées (STREAM, HKDF, encapsulation de clé AEAD) |
 | Clé de fichier unique et aléatoire | ✅ | `FileKey::generate`, générateur du système |
 | Nonces jamais réutilisés | ✅ | préfixe aléatoire de 19 octets + compteur, clé de contenu dérivée avec un sel par fichier ; nonces d'emplacement aléatoires de 24 octets sous des clés distinctes |
 | Intégrité de chaque bloc, de l'ordre et de la fin | ✅ | STREAM (compteur + drapeau dernier bloc), tests de réordonnancement, troncature, duplication |

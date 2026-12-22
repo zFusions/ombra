@@ -20,6 +20,7 @@ mod archive;
 mod cli;
 mod commands;
 mod config;
+mod contacts;
 mod device;
 mod doctor;
 mod errors;
@@ -72,8 +73,10 @@ fn dispatch(ui: &Ui, command: Option<Command>) -> Result<(), CliError> {
         Some(Command::Setup) => setup::run(ui),
         Some(Command::Vault(v)) => setup::vault(ui, &v),
         Some(Command::Address {
+            output,
             vault_password_file,
-        }) => setup::address(ui, vault_password_file.as_deref()),
+        }) => setup::address(ui, output.as_deref(), vault_password_file.as_deref()),
+        Some(Command::Contact(c)) => contacts::run(ui, &c),
         Some(Command::Integrate { remove }) => integrate::run(ui, remove),
         Some(Command::Key(k)) => keycmd::run(ui, &k),
         Some(Command::Doctor) => doctor::run(ui),
