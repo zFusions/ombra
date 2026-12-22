@@ -1,7 +1,7 @@
 # Modèle de menace d'ombra
 
 Ce document dit noir sur blanc ce qu'ombra protège et ce qu'il ne protège pas.
-Il s'applique au format v1 (`docs/FORMAT.md`) et à la version 0.1 de l'outil.
+Il s'applique au format v1 (`docs/FORMAT.md`) et à la version 0.2 de l'outil.
 
 ## 1. Ce que l'on protège
 
@@ -109,5 +109,5 @@ marque.
 
 ## 6. Statut
 
-Version 0.1, non auditée. Avant toute utilisation pour des données critiques, un audit externe
+Version 0.2, non auditée. Avant toute utilisation pour des données critiques, un audit externe
 du format, du noyau `ombra-core` et de l'extraction est recommandé.

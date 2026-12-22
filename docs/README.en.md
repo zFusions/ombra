@@ -56,7 +56,7 @@ exit code.
 
 ## Status
 
-Version 0.1, **not yet audited by a third party**. Report vulnerabilities privately, see
+Version 0.2, **not yet audited by a third party**. Report vulnerabilities privately, see
 [SECURITY.md](../SECURITY.md).
 
 ## License

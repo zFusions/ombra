@@ -168,7 +168,7 @@ en ASCII pur. Hors terminal (scripts, journaux), la sortie reste en lignes simpl
   [vecteurs de test](crates/ombra-core/tests/vectors/manifest.txt).
 - [Signaler une vulnérabilité](SECURITY.md).
 
-**Statut : version 0.1, pas encore auditée par un tiers.**
+**Statut : version 0.2, pas encore auditée par un tiers.**
 
 ## Développement
 
