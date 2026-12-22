@@ -216,6 +216,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "diceware_wordlists"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f9b52b69d268c7a2bc582e3aec5cdfa43ac91cef4fe6b6751b02da2b43d6166"
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -320,12 +326,13 @@ dependencies = [
 
 [[package]]
 name = "ombra-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aead-stream",
  "argon2",
  "chacha20poly1305",
  "data-encoding",
+ "diceware_wordlists",
  "getrandom",
  "hkdf",
  "hmac",

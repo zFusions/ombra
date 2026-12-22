@@ -23,8 +23,8 @@ Utilisation : {usage}
 
 const EXAMPLES_MAIN: &str = "\
 Pour commencer :
-  ombra                        mode guidé (crée votre coffre au premier lancement)
-  ombra setup                  crée votre coffre : 12 mots de secours + un mot de passe
+  ombra                        mode guidé (menu)
+  ombra setup                  crée votre coffre (ou de nouveaux 12 mots s'il existe)
 
 Ensuite :
   ombra seal Documents         chiffre le dossier Documents avec votre coffre
@@ -123,7 +123,8 @@ pub enum Command {
     /// Vérifie l'intégrité d'un fichier .ombra sans rien écrire sur le disque.
     #[command(after_help = EXAMPLES_VERIFY)]
     Verify(VerifyArgs),
-    /// Crée votre coffre personnel (première utilisation) : 12 mots de secours et un mot de passe.
+    /// Crée votre coffre personnel : 12 mots de secours et un mot de passe. S'il existe déjà,
+    /// propose de nouveaux 12 mots (feuille perdue ou vue par quelqu'un).
     Setup,
     /// Gère votre coffre : état, mot de passe, restauration avec les 12 mots.
     #[command(subcommand, after_help = EXAMPLES_VAULT)]
@@ -203,7 +204,7 @@ pub struct SealArgs {
     /// Fichier produit (par défaut : CHEMIN.ombra ; `-` pour la sortie standard).
     #[arg(short, long, value_name = "SORTIE")]
     pub output: Option<PathBuf>,
-    /// Ajoute un accès par fichier clé. Option répétable.
+    /// Ajoute un accès par fichier clé, en plus de votre coffre s'il existe. Option répétable.
     #[arg(short = 'k', long = "key-file", value_name = "FICHIER")]
     pub key_files: Vec<PathBuf>,
     /// Lit le mot de passe dans ce fichier (première ligne).

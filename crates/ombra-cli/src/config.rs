@@ -60,7 +60,7 @@ impl Config {
             Ok(text) => toml::from_str(&text).map_err(|e| {
                 CliError::with_hint(
                     format!("configuration illisible ({}) : {e}", p.display()),
-                    "corrigez ou supprimez ce fichier ; il ne contient que la clé publique de récupération",
+                    "corrigez ce fichier. Sinon, supprimez-le puis lancez ombra vault restore avec vos 12 mots",
                 )
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),

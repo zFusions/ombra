@@ -6,18 +6,18 @@ Un outil en ligne de commande open source.
 [English version](docs/README.en.md) · [Guide débutant](docs/GUIDE_FR.md) · [Modèle de menace](docs/THREAT_MODEL.md) · [Format](docs/FORMAT.md)
 
 ```text
-$ ombra seal Contrats
-› Comment voulez-vous protéger ce fichier ?
-  ❯ Générer une phrase de passe facile à retenir (recommandé)
-✔ Chiffré : Contrats.ombra (2,4 Mio)
-  12 fichier(s), 3 dossier(s), 2,4 Mio de données
-  Accès : mot de passe, clé de récupération
-
-$ ombra open Contrats.ombra
-✔ Déchiffré et vérifié : 12 fichier(s), 3 dossier(s) dans .
+$ ombra
+? Menu ›
+❯ Chiffrer           un fichier ou un dossier
+  Déchiffrer         un fichier .ombra, même reçu
+  Créer mon coffre   pour vos propres fichiers, 2 minutes
+  Plus d'options     vérifier, mot de passe, secours
+  Quitter
 ```
 
-<!-- Captures animées à ajouter : docs/img/seal.gif et docs/img/open.gif -->
+Vous avez reçu un fichier `.ombra` ? Suivez le
+[guide débutant](docs/GUIDE_FR.md#2-ouvrir-un-fichier-reçu) : le fichier et son mot de passe
+suffisent.
 
 ## Pourquoi cet outil
 
@@ -27,8 +27,8 @@ $ ombra open Contrats.ombra
   issus des bibliothèques auditées RustCrypto et dalek.
 - **Rien n'est restitué s'il a été modifié.** Chaque bloc est authentifié ; un fichier altéré,
   tronqué ou piégé est refusé, et aucune donnée partielle n'est laissée sur le disque.
-- **Une clé de récupération**, notée une fois sur papier, rouvre vos fichiers si vous oubliez
-  le mot de passe.
+- **12 mots de secours**, notés une fois sur papier, rouvrent vos fichiers si vous oubliez le mot
+  de passe ou perdez l'ordinateur.
 - **Les noms et dates sont chiffrés**, pas seulement le contenu.
 - **Pour les scripts aussi** : options complètes, `--json`, codes de sortie stables, aucun secret
   sur la sortie standard.
@@ -50,14 +50,34 @@ Chaque binaire publié est construit par GitHub Actions et accompagné d'une att
 provenance signée (Sigstore). Avec la CLI GitHub :
 
 ```sh
-gh attestation verify ombra-x86_64-pc-windows-msvc.zip --repo zFusions/ombra
+gh attestation verify ombra-vX.Y.Z-x86_64-pc-windows-msvc.zip --repo zFusions/ombra
 ```
 
-et comparez la somme : `sha256sum -c SHA256SUMS.txt`.
+Remplacez `vX.Y.Z` par la version téléchargée. Vous pouvez aussi comparer la somme avec celle de
+`SHA256SUMS.txt`, publié sur la même page (elle détecte une copie abîmée ; seule l'attestation
+prouve l'origine) :
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS.txt        # Linux
+shasum -a 256 ombra-*.tar.gz                        # macOS, à comparer à l'œil
+```
+
+```powershell
+Get-FileHash ombra-vX.Y.Z-x86_64-pc-windows-msvc.zip   # Windows, à comparer à l'œil
+```
+
+### Avertissement au premier lancement
+
+Les binaires ne sont pas encore signés auprès de Microsoft ou d'Apple. Windows affiche « Windows a
+protégé votre ordinateur » : après vérification du téléchargement, « Informations complémentaires »
+puis « Exécuter quand même ». Le Contrôle intelligent des applications, s'il est actif, peut bloquer
+ombra sans recours. Sur Mac : Réglages Système, « Confidentialité et sécurité », « Ouvrir quand
+même ».
 
 ## Premiers pas
 
-Lancez simplement `ombra`. Au premier lancement, un assistant crée votre **coffre personnel** :
+Lancez simplement `ombra`. Ouvrir un fichier reçu ne demande aucune préparation. Pour protéger vos
+propres fichiers, « Créer mon coffre » vous guide :
 
 1. **12 mots de secours** à écrire sur papier. Ils récupèrent tout : mot de passe oublié,
    ordinateur perdu ou remplacé. Ils ne sont jamais enregistrés.
@@ -69,10 +89,13 @@ Le coffre est **lié à votre appareil** : son secret est gardé par le troussea
 `coffre.ombra` emportée ailleurs ne peut pas être attaquée, même avec votre mot de passe. Vos
 fichiers chiffrés n'ont pas de mot de passe propre : seuls votre coffre ou vos 12 mots les ouvrent.
 
+Sous Windows, glisser un fichier ou un dossier sur l'icône de `ombra.exe` le chiffre, ou l'ouvre si
+c'est un `.ombra`.
+
 Ensuite, chiffrer et déchiffrer ne demandent que ce mot de passe :
 
 ```sh
-ombra setup                    # l'assistant, si vous l'avez reporté
+ombra setup                    # crée le coffre, ou de nouveaux 12 mots s'il existe déjà
 ombra seal Documents           # crée Documents.ombra, protégé par votre coffre
 ombra seal photo.jpg --no-vault  # mot de passe dédié, pour envoyer le fichier à quelqu'un
 ombra vault password           # change le mot de passe du coffre
@@ -90,6 +113,7 @@ ombra doctor                   # vérifie votre environnement
 |---|---|
 | `ombra seal CHEMIN [-o SORTIE]` | chiffre un fichier, un dossier, ou l'entrée standard (`-`) |
 | `ombra seal CHEMIN --no-vault --hide-name --kdf paranoid` | fichier à partager : mot de passe dédié, nom aléatoire, Argon2id 1 Gio |
+| `ombra seal CHEMIN -k CLÉ` | ajoute un fichier clé, en plus du coffre s'il existe |
 | `ombra open FICHIER [-o DEST]` | déchiffre et vérifie |
 | `ombra info FICHIER` | métadonnées publiques |
 | `ombra verify FICHIER [--quick]` | vérification complète (clé requise) ou structurelle |
@@ -107,6 +131,7 @@ des processus).
 
 ```sh
 # Sauvegarde nocturne chiffrée avec un fichier clé, sans interaction
+# (--no-password : le fichier clé seul, sans mot de passe ni coffre)
 ombra --json seal /srv/data -o /backup/data.ombra -k /root/backup.key --no-password
 
 # Flux : attention, avec -o - les données sortent au fil de l'eau,

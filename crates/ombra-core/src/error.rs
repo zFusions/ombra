@@ -68,6 +68,9 @@ pub enum Error {
     /// Le fichier dépasse la limite du format v1 (2^32 blocs).
     #[error("fichier trop volumineux pour le format v1")]
     TooLarge,
+    /// Mémoire insuffisante pour dériver la clé (Argon2id).
+    #[error("mémoire insuffisante pour vérifier le mot de passe")]
+    OutOfMemory,
     /// Échec interne d'une primitive (ne devrait jamais arriver).
     #[error("échec interne d'une primitive cryptographique")]
     Crypto,

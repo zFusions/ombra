@@ -122,9 +122,9 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
         && has(header, SlotKind::KeyFile)
         && vault::exists()
     {
-        let profile = vault::unlock(ui, args.vault_password_file.as_deref())?.profile;
+        let opened = vault::unlock(ui, args.vault_password_file.as_deref())?;
         let spinner = ui.spinner("Vérification de la clé…");
-        let result = header.unlock(&[Identity::KeyFile(&profile)]);
+        let result = header.unlock(&opened.identities());
         spinner.finish_and_clear();
         match result {
             Ok(key) => return Ok(key),
@@ -148,7 +148,9 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
             u.passwords.extend(secrets::variants(&typed));
             prompted = true;
         } else if has(header, SlotKind::Recovery) {
-            ui.info("Ce fichier n'a pas de mot de passe : il s'ouvre avec vos 12 mots de secours.");
+            ui.info("Ce fichier est réservé à la personne qui l'a chiffré.");
+            ui.detail("C'est vous ? Tapez vos 12 mots de secours.");
+            ui.detail("Sinon, demandez-lui de le rechiffrer avec « Pour quelqu'un ». Ne lui demandez jamais ses 12 mots.");
             u.add_recovery(prompt_recovery(ui)?);
         } else {
             return Err(CliError::usage(

@@ -48,13 +48,15 @@ pub fn run(ui: &Ui) -> Result<(), CliError> {
         level: if has_vault { Level::Ok } else { Level::Warn },
         detail: if has_vault {
             "configuré : vos 12 mots en sont le secours".into()
+        } else if crate::vault::configured() {
+            "coffre.ombra a disparu : ombra vault restore, avec vos 12 mots".into()
         } else {
             "absent : créez-le avec ombra setup".into()
         },
     });
 
     checks.push(match Config::load().and_then(|c| c.recovery_key()) {
-        Ok(Some(_)) if has_vault => Check {
+        Ok(_) if has_vault => Check {
             name: "Récupération",
             level: Level::Ok,
             detail: "assurée par vos 12 mots".into(),
@@ -115,7 +117,7 @@ pub fn run(ui: &Ui) -> Result<(), CliError> {
         Err(e) => Check {
             name: "Argon2id (256 Mio)",
             level: Level::Fail,
-            detail: format!("{e} : mémoire insuffisante ? utilisez --kdf moderate"),
+            detail: format!("{e} : utilisez --kdf moderate"),
         },
     });
 

@@ -71,8 +71,6 @@ Voir la section 4 de [THREAT_MODEL.md](THREAT_MODEL.md). Les principaux :
 - Effacement de l'original non garanti sur SSD, clé USB et systèmes copy-on-write.
 - `-o -` écrit le clair au fil de l'eau : un script doit vérifier le code de sortie.
 - `key recover` conserve la clé de contenu : les anciennes copies restent ouvrables avec l'ancien mot de passe.
-- Mots de passe : aucune normalisation Unicode. Une même phrase saisie avec des accents composés
-  différemment (macOS et Windows) donne une autre clé. Recommandation : phrases générées en ASCII.
 - Fichiers clés sous Windows : les droits suivent ceux du dossier (pas d'équivalent à `chmod 600`).
 - Extraction d'une archive compressée fabriquée par un détenteur de la clé : peut remplir le disque.
 
@@ -80,6 +78,6 @@ Voir la section 4 de [THREAT_MODEL.md](THREAT_MODEL.md). Les principaux :
 
 1. Audit externe du format et du noyau.
 2. Fuzzing continu (OSS-Fuzz ou exécution prolongée planifiée, déjà prévue chaque semaine en CI).
-3. Normalisation Unicode NFC des mots de passe, à introduire avant que le format v1 soit figé.
+3. ~~Normalisation Unicode NFC des mots de passe~~ : fait.
 4. ACL restrictives explicites pour les fichiers clés sous Windows.
 5. Traduction anglaise de l'interface.

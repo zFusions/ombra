@@ -104,7 +104,7 @@ pub fn recovery_init_flow(ui: &Ui, force: bool) -> Result<RecoveryPublicKey, Cli
             "lancez ombra key recovery-init dans un terminal (sans --json ni redirection)",
         ));
     }
-    if crate::vault::exists() {
+    if crate::vault::configured() {
         return Err(CliError::with_hint(
             "votre coffre gère déjà la récupération : vos 12 mots ouvrent tous vos fichiers",
             "pour retrouver l'accès : ombra vault restore",

@@ -466,6 +466,15 @@ impl Ui {
     }
 }
 
+/// Texte venu d'un fichier reçu, sans danger pour l'affichage : ni commande de terminal, ni
+/// caractère qui inverse le sens de lecture (`facture[U+202E]fdp.exe` se lirait `factureexe.pdf`).
+pub fn printable(s: &str) -> String {
+    s.replace(
+        |c: char| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'),
+        "\u{fffd}",
+    )
+}
+
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next()
@@ -500,6 +509,14 @@ pub fn bytes(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn noms_pieges_affiches_sans_danger() {
+        assert_eq!(
+            super::printable("a\u{1b}[2Jb\u{202e}é"),
+            "a\u{fffd}[2Jb\u{fffd}é"
+        );
+    }
+
     #[test]
     fn tailles_en_francais() {
         assert_eq!(super::bytes(18), "18 o");

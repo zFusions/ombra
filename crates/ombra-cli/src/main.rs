@@ -33,6 +33,7 @@ mod ui;
 mod unlock;
 mod vault;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::FromArgMatches;
@@ -98,6 +99,19 @@ fn harden_process() {
 
 fn main() -> ExitCode {
     harden_process();
+    // Fichier glissé sur ombra.exe ou « Ouvrir avec » : Windows passe son chemin complet. Aucune
+    // commande n'est un chemin absolu, il n'y a donc pas d'ambiguïté.
+    let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if let Some(first) = args.first()
+        && first.is_absolute()
+        && fsops::exists(first)
+    {
+        let ui = Ui::new(false, false, false, false);
+        if ui.interactive() {
+            fsops::install_ctrlc_handler();
+            return ExitCode::from(interactive::dropped(&ui, &args));
+        }
+    }
     let matches = match cli::command().try_get_matches() {
         Ok(m) => m,
         Err(e) => {

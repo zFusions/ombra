@@ -1,69 +1,124 @@
 # Guide débutant ombra
 
-Ce guide ne suppose aucune connaissance technique. Comptez deux minutes.
+Ce guide ne suppose aucune connaissance technique.
 
-## 1. Ce que fait ombra
+- Vous avez **reçu** un fichier `.ombra` ? Lisez les parties 1 et 2, c'est tout.
+- Vous voulez **protéger vos fichiers** ? Lisez les parties 1 et 3.
+- Vous voulez **envoyer** un fichier à quelqu'un ? Lisez les parties 1 et 4.
 
-ombra transforme un fichier ou un dossier en un fichier `.ombra` illisible sans votre mot de passe.
-Vous pouvez ensuite le copier sur une clé USB, l'envoyer ou le mettre dans le cloud : sans le mot
-de passe, personne ne peut voir ni le contenu, ni les noms des fichiers.
+## 1. Installer et lancer ombra
 
-## 2. Ouvrir un terminal
+Téléchargez l'archive de votre système sur la page
+[Releases](https://github.com/zFusions/ombra/releases) :
 
-- **Windows** : touche Windows, tapez `Terminal`, Entrée.
-- **macOS** : Cmd + Espace, tapez `Terminal`, Entrée.
-- **Linux** : Ctrl + Alt + T sur la plupart des systèmes.
+| Système | Fichier |
+|---|---|
+| Windows | `ombra-v...-x86_64-pc-windows-msvc.zip` |
+| Mac récent (puce Apple) | `ombra-v...-aarch64-apple-darwin.tar.gz` |
+| Mac Intel | `ombra-v...-x86_64-apple-darwin.tar.gz` |
+| Linux | `ombra-v...-x86_64-unknown-linux-musl.tar.gz` |
 
-Tapez `ombra` puis Entrée. Un menu apparaît : déplacez-vous avec les flèches, validez avec Entrée,
-quittez avec Échap.
+**Windows** : clic droit sur l'archive, « Extraire tout », puis double-clic sur `ombra.exe`.
+Dans un terminal ouvert dans ce dossier, tapez `.\ombra`.
 
-## 3. Première fois : la clé de récupération
+**Mac et Linux** : double-cliquez sur l'archive pour l'extraire, ouvrez un terminal dans le dossier
+obtenu, tapez `./ombra`.
 
-Choisissez **« Créer ma clé de récupération »**. ombra affiche une suite de caractères qui
-commence par `OMR1-`.
+Un menu apparaît : flèches pour se déplacer, Entrée pour valider, Échap pour revenir.
 
-1. Recopiez-la **sur papier**, lisiblement.
-2. Rangez ce papier en lieu sûr (coffre, chez un proche de confiance), **pas** à côté de votre
-   ordinateur ni dans un fichier.
-3. ombra vous demande de retaper la fin pour vérifier, puis l'efface de l'écran.
+### « Windows a protégé votre ordinateur »
 
-Elle ne sera plus jamais affichée. Elle permet de rouvrir tous vos fichiers si vous oubliez un mot
+ombra n'a pas encore de signature payante, Windows ne connaît donc pas son auteur. Vérifiez d'abord
+que le fichier vient bien de la page Releases ci-dessus
+([comment vérifier](../README.md#vérifier-un-téléchargement)), puis cliquez sur « Informations
+complémentaires » et « Exécuter quand même ». Si « Contrôle intelligent des applications » le
+bloque, il n'y a pas de bouton pour passer outre : ne désactivez pas cette protection pour ombra,
+utilisez un autre ordinateur.
+
+Sur Mac, si le système refuse d'ouvrir ombra : Réglages Système, « Confidentialité et sécurité »,
+« Ouvrir quand même ».
+
+## 2. Ouvrir un fichier reçu
+
+Vous n'avez **pas** besoin de créer un coffre. Il vous faut le fichier `.ombra` et le mot de passe
+donné par l'expéditeur.
+
+1. Menu : **« Déchiffrer »**. Sous Windows, vous pouvez aussi glisser le fichier `.ombra` sur
+   l'icône de `ombra.exe`.
+2. Glissez le fichier dans la fenêtre, puis Entrée.
+3. Dossier de destination : Entrée pour garder celui proposé.
+4. Tapez le mot de passe. Il ne s'affiche pas à l'écran, c'est normal.
+
+ombra vérifie **tout** le fichier avant de vous rendre quoi que ce soit. Restez prudent avec le
+contenu : ombra garantit qu'il n'a pas été modifié en route, pas que l'expéditeur est honnête.
+
+Si ombra demande **12 mots**, l'expéditeur a choisi « Pour moi » par erreur. Demandez-lui de
+rechiffrer le fichier avec « Pour quelqu'un ». Ne lui demandez jamais ses 12 mots.
+
+## 3. Protéger vos propres fichiers
+
+### Créer votre coffre (une seule fois)
+
+Menu : **« Créer mon coffre »**.
+
+1. ombra affiche **12 mots de secours**. Recopiez-les **sur papier** et rangez la feuille en lieu
+   sûr, pas à côté de l'ordinateur ni dans un fichier. Ils ouvrent tous vos fichiers : ne les
+   donnez à personne.
+2. ombra vous en redemande quelques-uns pour vérifier votre copie.
+3. Choisissez un **mot de passe** : ce sera le seul à retenir.
+
+### Chiffrer
+
+1. Menu : **« Chiffrer »**, glissez le fichier ou le dossier dans la fenêtre, puis Entrée.
+2. Choisissez **« Pour moi »** et tapez le mot de passe de votre coffre.
+
+À côté de `Contrats` apparaît `Contrats.ombra`. **L'original n'est pas supprimé** : faites-le
+vous-même après avoir vérifié que le fichier `.ombra` s'ouvre.
+
+### Déchiffrer
+
+Menu : **« Déchiffrer »**, glissez le fichier, tapez le mot de passe de votre coffre. Si l'original
+est toujours là, ombra propose un nouveau dossier : il n'écrase jamais un fichier.
+
+### Mot de passe oublié, ordinateur perdu ou remplacé
+
+Menu : **« Plus d'options »**, puis **« Mot de passe oublié »** (**« J'ai déjà mes 12 mots »** sur un
+nouvel ordinateur). Tapez vos 12 mots et choisissez un nouveau mot de passe.
+
+### Feuille perdue ou vue par quelqu'un
+
+Menu : **« Plus d'options »**, puis **« Nouveaux 12 mots »**. Vos anciens fichiers s'ouvrent
+toujours avec votre coffre sur cet ordinateur, mais **pas avec les nouveaux mots** : déchiffrez-les
+puis rechiffrez-les sans attendre. Si vous oubliez le mot de passe du coffre avant de l'avoir fait,
+seuls les anciens mots les ouvriront encore. Une copie déjà volée reste lisible par qui connaît les anciens mots.
+
+## 4. Envoyer un fichier à quelqu'un
+
+1. Menu : **« Chiffrer »**, glissez le fichier, choisissez **« Pour quelqu'un »**.
+2. Laissez ombra **générer le mot de passe** (recommandé), notez-le, recopiez-le pour confirmer.
+3. Envoyez le fichier `.ombra`. Son nom est aléatoire pour ne rien révéler.
+4. Donnez le mot de passe **par un autre moyen** : au téléphone si le fichier part par e-mail.
+5. Le destinataire suit la partie 2 de ce guide.
+
+Ce fichier ne s'ouvre ni avec votre coffre ni avec vos 12 mots : gardez l'original ou notez le mot
 de passe.
 
-## 4. Chiffrer
-
-Menu : **« Chiffrer un fichier ou un dossier »**.
-
-1. Glissez-déposez le fichier ou le dossier dans la fenêtre du terminal, puis Entrée.
-2. Choisissez **« Générer une phrase de passe »** (recommandé). ombra propose par exemple
-   `lampe-orbite-sentier-pivoine-glacier-mardi-rivage`.
-3. Notez-la, puis recopiez-la pour confirmer.
-
-Résultat : à côté de votre dossier `Contrats` apparaît `Contrats.ombra`. **L'original n'est pas
-supprimé** : faites-le vous-même une fois que vous avez vérifié que tout fonctionne.
-
-## 5. Déchiffrer
-
-Menu : **« Déchiffrer un fichier .ombra »**, glissez le fichier `.ombra`, indiquez le dossier de
-destination (Entrée = dossier courant), tapez la phrase de passe.
-
-ombra vérifie **tout** le fichier avant de vous rendre le moindre fichier. Si quelque chose a été
-modifié ou abîmé, il refuse et le dit clairement.
-
-## 6. En cas de problème
+## 5. En cas de problème
 
 | Message | Que faire |
 |---|---|
-| « aucune clé fournie ne permet d'ouvrir ce fichier » | mot de passe incorrect : vérifiez majuscules et clavier. Oubli : `ombra open fichier.ombra --recovery` avec votre clé de récupération |
-| « données corrompues, modifiées ou tronquées » | le fichier a été endommagé (copie incomplète, disque) : reprenez une sauvegarde |
-| « déjà présent dans ... » | un dossier du même nom existe : choisissez une autre destination |
-| « mot de passe refusé » | trop court ou trop prévisible : utilisez la phrase générée |
+| « aucune clé fournie ne permet d'ouvrir ce fichier » | mot de passe incorrect : vérifiez les majuscules et la disposition du clavier |
+| « le coffre de cet ordinateur a disparu » | Plus d'options, « J'ai déjà mes 12 mots » |
+| « données corrompues, modifiées ou tronquées » | copie incomplète ou disque abîmé : reprenez une sauvegarde ou redemandez le fichier |
+| « déjà présent dans ... » | un élément du même nom existe : choisissez un autre dossier |
+| « ombra ne pourrait pas rouvrir ces noms » | certains noms sont interdits sur votre système : renommez les fichiers cités |
+| « archive refusée » | le fichier contient un nom interdit ou suspect ; s'il vient d'un Mac ou de Linux, ouvrez-le là-bas |
+| « Reste d'une opération interrompue » | la fenêtre a été fermée trop tôt. Ce dossier peut contenir des données déchiffrées : supprimez-le si aucun autre ombra n'est en cours |
 
-## 7. Les règles d'or
+## 6. Les règles d'or
 
-1. **Sans mot de passe ni clé de récupération, vos données sont perdues pour toujours.** Personne,
-   pas même l'auteur d'ombra, ne peut les récupérer.
+1. **Sans mot de passe ni 12 mots, vos données sont perdues pour toujours.** Personne, pas même
+   l'auteur d'ombra, ne peut les récupérer.
 2. Gardez **une sauvegarde** de vos fichiers `.ombra` : un fichier abîmé est refusé, pas réparé.
 3. ombra ne protège pas un ordinateur infecté par un logiciel espion.
-4. Pour aller plus loin : `ombra doctor` vérifie votre installation et rappelle les bonnes
-   pratiques.
+4. Laissez une opération se terminer avant de fermer la fenêtre. Pour l'arrêter : Ctrl + C.

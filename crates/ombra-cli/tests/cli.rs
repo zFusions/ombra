@@ -530,7 +530,7 @@ fn archives_piegees_refusees() {
         .args(["key", "new", "-o", "k.key"])
         .assert()
         .success();
-    let cases: [(&str, Box<dyn FnOnce(&mut tar::Builder<Vec<u8>>)>); 4] = [
+    let cases: [(&str, Box<dyn FnOnce(&mut tar::Builder<Vec<u8>>)>); 7] = [
         (
             "remontee.ombra",
             Box::new(|b| raw_entry(b, b"../evade.txt", tar::EntryType::Regular, b"x", None)),
@@ -550,6 +550,30 @@ fn archives_piegees_refusees() {
                 raw_entry(b, b"a.txt", tar::EntryType::Regular, b"2", None);
             }),
         ),
+        (
+            "racines.ombra",
+            Box::new(|b| {
+                raw_entry(b, b"photo.jpg", tar::EntryType::Regular, b"1", None);
+                raw_entry(b, b"version.dll", tar::EntryType::Regular, b"2", None);
+            }),
+        ),
+        (
+            "terminal.ombra",
+            Box::new(|b| raw_entry(b, b"\x1b[2Jfaux", tar::EntryType::Regular, b"x", None)),
+        ),
+        (
+            "nom-geant.ombra",
+            Box::new(|b| {
+                let name = vec![b'a'; 1 << 20];
+                let mut h = tar::Header::new_gnu();
+                h.as_gnu_mut().unwrap().name[..13].copy_from_slice(b"././@LongLink");
+                h.set_entry_type(tar::EntryType::GNULongName);
+                h.set_size(name.len() as u64);
+                h.set_cksum();
+                b.append(&h, name.as_slice()).unwrap();
+                raw_entry(b, b"a", tar::EntryType::Regular, b"x", None);
+            }),
+        ),
     ];
     for (name, build) in cases {
         malicious_archive(&env, name, build);
@@ -557,6 +581,15 @@ fn archives_piegees_refusees() {
         fs::create_dir(&dest).unwrap();
         env.cmd()
             .args(["open", name, "-o", dest.to_str().unwrap(), "-k", "k.key"])
+            .assert()
+            .code(4)
+            .stderr(predicate::str::contains("archive refusée"))
+            .stderr(predicate::function(|s: &str| {
+                !s.contains('\x1b') && s.len() < 2000
+            }));
+        // `verify` refuse tout ce que `open` refuserait.
+        env.cmd()
+            .args(["verify", name, "-k", "k.key"])
             .assert()
             .code(4)
             .stderr(predicate::str::contains("archive refusée"));
@@ -1326,4 +1359,263 @@ fn coffre_substitue_refuse_avant_argon2() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("contenu du coffre invalide"));
+}
+
+/// Chiffre avec le mot de passe de test, sans récupération.
+fn seal_cmd(env: &Env, path: &str) -> Command {
+    let mut c = env.cmd();
+    c.args(["seal", path, "--password-file", "mdp.txt"]).args([
+        "--no-recovery",
+        "--kdf",
+        "moderate",
+    ]);
+    c
+}
+
+fn open_cmd(env: &Env, file: &str, dest: &str) -> Command {
+    let mut c = env.cmd();
+    c.args(["open", file, "-o", dest, "--password-file", "mdp.txt"]);
+    c
+}
+
+#[test]
+fn ouverture_n_ecrase_jamais() {
+    let env = Env::new();
+    fs::write(env.p("a.txt"), "ancien").unwrap();
+    seal_cmd(&env, "a.txt").assert().success();
+    fs::write(env.p("a.txt"), "récent").unwrap();
+    open_cmd(&env, "a.txt.ombra", ".")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("déjà présent"));
+    assert_eq!(fs::read_to_string(env.p("a.txt")).unwrap(), "récent");
+}
+
+#[test]
+fn date_absurde_sans_plantage() {
+    let env = Env::new();
+    env.cmd()
+        .args(["key", "new", "-o", "k.key"])
+        .assert()
+        .success();
+    malicious_archive(&env, "date.ombra", |b| {
+        let mut h = tar::Header::new_gnu();
+        h.set_path("a.txt").unwrap();
+        h.set_size(1);
+        h.set_mtime(1 << 62);
+        h.set_cksum();
+        b.append(&h, &b"x"[..]).unwrap();
+    });
+    env.cmd()
+        .args(["open", "date.ombra", "-o", "r", "-k", "k.key"])
+        .assert()
+        .success();
+    assert!(env.p("r/a.txt").is_file());
+    no_leftovers(&env.p("r"));
+}
+
+#[test]
+fn restes_d_une_ouverture_interrompue_signales() {
+    let env = Env::new();
+    fs::write(env.p("a.txt"), "x").unwrap();
+    seal_cmd(&env, "a.txt").assert().success();
+    fs::create_dir_all(env.p("r/.ombra-Ab12Cd")).unwrap();
+    open_cmd(&env, "a.txt.ombra", "r")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(".ombra-Ab12Cd"));
+    assert!(
+        env.p("r/.ombra-Ab12Cd").exists(),
+        "jamais supprimé d'office"
+    );
+}
+
+/// Un nom valide ici est toujours restaurable ; un nom refusé l'est avant de chiffrer.
+#[test]
+fn nom_reserve_par_windows() {
+    let env = Env::new();
+    fs::create_dir(env.p("projet")).unwrap();
+    // Chemin canonique (`\\\\?\\`) : Windows y accepte la création de `aux.c`.
+    let dir = env.p("projet").canonicalize().unwrap();
+    fs::write(dir.join("ok.txt"), "ok").unwrap();
+    fs::write(dir.join("aux.c"), "x").unwrap();
+    fs::write(dir.join("con.txt"), "x").unwrap();
+    let res = seal_cmd(&env, "projet").assert();
+    if cfg!(windows) {
+        res.failure()
+            .stderr(predicate::str::contains("aux.c"))
+            .stderr(predicate::str::contains("con.txt"));
+        assert!(!env.p("projet.ombra").exists());
+    } else {
+        res.success()
+            .stderr(predicate::str::contains("sous Windows"));
+        open_cmd(&env, "projet.ombra", "r").assert().success();
+        assert!(env.p("r/projet/aux.c").is_file());
+    }
+    // `Drop` du dossier temporaire ne sait pas toujours effacer ces noms sous Windows.
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn suppression_refusee_si_un_lien_n_est_pas_chiffre() {
+    let env = Env::new();
+    env.sample_tree();
+    std::os::unix::fs::symlink("/etc/hosts", env.p("Projets/lien")).unwrap();
+    seal_cmd(&env, "Projets")
+        .args(["--delete-original", "-y"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("n'a PAS été supprimé"));
+    assert!(env.p("Projets/notes.txt").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn fichier_verrouille_nomme_dans_l_erreur() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let env = Env::new();
+    env.sample_tree();
+    let _lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(env.p("Projets/notes.txt"))
+        .unwrap();
+    seal_cmd(&env, "Projets")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("notes.txt"));
+    assert!(!env.p("Projets.ombra").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn marque_internet_reportee_sur_les_fichiers_ouverts() {
+    let env = Env::new();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://exemple.test/secret\r\n";
+    let read_zone = |f: &str| fs::read_to_string(env.p(&format!("{f}:Zone.Identifier")));
+    fs::write(env.p("facture.docm"), "x").unwrap();
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    fs::File::options()
+        .write(true)
+        .open(env.p("facture.docm"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    seal_cmd(&env, "facture.docm").assert().success();
+    // Fichier créé ici : aucune marque inventée.
+    open_cmd(&env, "facture.docm.ombra", "local")
+        .assert()
+        .success();
+    assert!(read_zone("local/facture.docm").is_err());
+
+    fs::write(env.p("facture.docm.ombra:Zone.Identifier"), zone).unwrap();
+    open_cmd(&env, "facture.docm.ombra", "recu")
+        .assert()
+        .success();
+    let mark = read_zone("recu/facture.docm").unwrap();
+    assert!(
+        mark.contains("ZoneId=3") && !mark.contains("HostUrl"),
+        "{mark}"
+    );
+    let date = fs::metadata(env.p("recu/facture.docm")).unwrap().modified();
+    assert_eq!(date.unwrap(), old, "la date d'origine est gardée");
+
+    // Flux brut.
+    seal_cmd(&env, "-")
+        .args(["-o", "flux.ombra"])
+        .write_stdin("x")
+        .assert()
+        .success();
+    fs::write(env.p("flux.ombra:Zone.Identifier"), zone).unwrap();
+    open_cmd(&env, "flux.ombra", "flux.exe").assert().success();
+    assert!(read_zone("flux.exe").unwrap().contains("ZoneId=3"));
+}
+
+#[test]
+fn coffre_et_fichier_cle_s_ajoutent() {
+    let env = Env::new();
+    let _g = vault_guard();
+    fs::write(env.p("a.txt"), "x").unwrap();
+    install_vault(&env);
+    env.cmd()
+        .args(["key", "new", "-o", "k.key"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["seal", "a.txt", "-k", "k.key", "--json"])
+        .args(["--vault-password-file", "mdp.txt"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            r#""methods":["keyfile","vault","recovery"]"#,
+        ));
+    for (dest, option, file) in [
+        ("r1", "-k", "k.key"),
+        ("r2", "--recovery-file", "mots.txt"),
+        ("r3", "--vault-password-file", "mdp.txt"),
+    ] {
+        env.cmd()
+            .args(["open", "a.txt.ombra", "-o", dest, option, file])
+            .assert()
+            .success();
+    }
+    // Accès du coffre écarté par un mot de passe dédié : dit clairement.
+    seal_cmd(&env, "a.txt")
+        .args(["-o", "b.ombra"])
+        .assert()
+        .success();
+    env.cmd()
+        .args(["seal", "a.txt", "-o", "c.ombra", "--kdf", "moderate"])
+        .args(["--password-file", "mdp.txt"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("ni avec vos 12 mots"));
+}
+
+#[test]
+fn coffre_jamais_remplace_sans_question_si_config_absente() {
+    let env = Env::new();
+    let _g = vault_guard();
+    install_vault(&env);
+    let before = fs::read(env.p("config/coffre.ombra")).unwrap();
+    fs::remove_file(env.p("config/config.toml")).unwrap();
+    let other = ombra_core::RecoveryPhrase::generate().unwrap();
+    fs::write(env.p("autres.txt"), other.to_text().as_str()).unwrap();
+    let restore = || {
+        let mut c = env.cmd();
+        c.args(["vault", "restore", "--phrase-file", "autres.txt"])
+            .args(["--password-file", "mdp.txt", "--no-device-binding"]);
+        c
+    };
+    restore().assert().code(2);
+    assert_eq!(fs::read(env.p("config/coffre.ombra")).unwrap(), before);
+    restore().arg("-y").assert().success();
+    assert_ne!(fs::read(env.p("config/coffre.ombra")).unwrap(), before);
+}
+
+#[test]
+fn coffre_disparu_sans_repli_sur_config() {
+    let env = Env::new();
+    let _g = vault_guard();
+    fs::write(env.p("a.txt"), "x").unwrap();
+    install_vault(&env);
+    // Le coffre est effacé et config.toml reçoit la clé d'un pirate.
+    fs::remove_file(env.p("config/coffre.ombra")).unwrap();
+    let attacker = RecoverySecret::generate().unwrap();
+    let cfg = env.p("config/config.toml");
+    let text = fs::read_to_string(&cfg).unwrap();
+    let key = attacker.public_key().to_encoded();
+    fs::write(&cfg, format!("recovery_public_key = \"{key}\"\n{text}")).unwrap();
+    env.cmd()
+        .args(["seal", "a.txt", "--vault-password-file", "mdp.txt"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("a disparu"));
+    env.cmd()
+        .args(["seal", "a.txt", "--password-file", "mdp.txt", "--json"])
+        .args(["--kdf", "moderate"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""methods":["password"]"#));
 }

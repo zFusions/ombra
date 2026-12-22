@@ -19,7 +19,7 @@ l'impact estimé et, le cas échéant, un fichier `.ombra` de démonstration **s
 | Correctif et publication coordonnée | 90 jours maximum, moins si la faille est exploitée |
 
 Nous créditons les personnes qui signalent (sauf demande contraire) dans l'avis de sécurité
-publié (GitHub Security Advisory) et dans `CHANGELOG.md`.
+publié (GitHub Security Advisory).
 
 ## Versions prises en charge
 

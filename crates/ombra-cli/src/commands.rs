@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
-use ombra_core::{Flags, Header, Identity, KeyFile, Recipient, SealOptions, SlotKind};
+use ombra_core::{FileKey, Flags, Header, Identity, KeyFile, Recipient, SealOptions, SlotKind};
 
 use serde_json::json;
 
@@ -16,17 +16,19 @@ use crate::fsops::{self, AtomicFile, Busy, Interruptible, exists};
 use crate::keycmd;
 use crate::render::{Row, Tone};
 use crate::secrets::{self, Secret};
-use crate::ui::Ui;
+use crate::ui::{Ui, printable};
 use crate::unlock;
 use crate::vault;
 
 const EXT: &str = "ombra";
 
 fn methods_label(methods: &[&str]) -> String {
+    let vault = methods.contains(&"vault");
     methods
         .iter()
         .map(|m| match *m {
             "password" => "mot de passe",
+            "recovery" if vault => "vos 12 mots",
             "recovery" => "clé de récupération",
             "vault" => "votre coffre",
             _ => "fichier clé",
@@ -87,14 +89,10 @@ fn hidden_sealed_name(path: &Path) -> Result<PathBuf, CliError> {
         .iter()
         .filter_map(|b| ALPHABET.get(usize::from(b % 32)).copied().map(char::from))
         .collect();
-    let abs = path
-        .canonicalize()
-        .map_err(|e| CliError::io(&format!("accès à {}", path.display()), &e))?;
-    let dir = abs.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-    Ok(dir.join(format!("{name}.{EXT}")))
+    Ok(default_sealed_name(path)?.with_file_name(format!("{name}.{EXT}")))
 }
 
-fn default_sealed_name(path: &Path) -> Result<PathBuf, CliError> {
+pub fn default_sealed_name(path: &Path) -> Result<PathBuf, CliError> {
     let abs = path
         .canonicalize()
         .map_err(|e| CliError::io(&format!("accès à {}", path.display()), &e))?;
@@ -196,15 +194,16 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         .iter()
         .map(|p| secrets::load_key_file(p))
         .collect::<Result<_, _>>()?;
-    // Sans option d'accès explicite, le coffre personnel protège le fichier.
-    let use_vault = !args.no_vault
-        && args.password_file.is_none()
-        && !args.no_password
-        && key_files.is_empty()
-        && vault::exists();
+    // Coffre configuré, même si coffre.ombra a disparu : dans ce cas `vault::unlock` échoue et
+    // propose la restauration, au lieu de se rabattre sur config.toml.
+    let has_vault = vault::exists() || config.vault_fingerprint.is_some();
+    // Sans mot de passe dédié, le coffre personnel protège le fichier ; `-k` s'y ajoute.
+    let use_vault =
+        has_vault && !args.no_vault && args.password_file.is_none() && !args.no_password;
+    let with_password =
+        !use_vault && (args.password_file.is_some() || (!args.no_password && key_files.is_empty()));
     // Avec un coffre, config.toml n'est jamais une source de clé de récupération (il pourrait
     // être falsifié) : en mode coffre elle vient du coffre, en partage il n'y en a pas.
-    let has_vault = vault::exists();
     if has_vault {
         recovery = None;
     }
@@ -216,8 +215,8 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
             plan.as_ref(),
             &output,
             recovery.is_some() || (use_vault && !args.no_recovery),
-            key_files.len(),
             use_vault,
+            with_password,
         );
     }
 
@@ -251,13 +250,20 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
             Row::kv(
                 "Protection",
                 format!(
-                    "{}{}",
+                    "{}{}{}",
                     if use_vault {
                         "votre coffre".to_string()
-                    } else if has_vault && args.key_files.is_empty() && !args.no_password {
+                    } else if !with_password {
+                        "fichier clé".to_string()
+                    } else if has_vault && key_files.is_empty() {
                         "mot de passe du fichier (pour le partager)".to_string()
                     } else {
                         format!("mot de passe · Argon2id {}", args.kdf.label())
+                    },
+                    if key_files.is_empty() || !(use_vault || with_password) {
+                        ""
+                    } else {
+                        " · fichier clé"
                     },
                     if args.compress {
                         " · compression zstd"
@@ -268,6 +274,21 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
             ),
         ],
     );
+
+    if let Some(p) = &plan
+        && !p.not_portable.is_empty()
+    {
+        ui.warn("Ces noms empêcheront l'ouverture sous Windows (et parfois sur Mac) :");
+        for n in p.not_portable.iter().take(5) {
+            ui.detail(n);
+        }
+        if p.not_portable.len() > 5 {
+            ui.detail(&format!("… et {} autre(s)", p.not_portable.len() - 5));
+        }
+    }
+    if has_vault && !use_vault && !args.no_vault && !args.no_recovery {
+        ui.warn("Ce fichier ne s'ouvrira ni avec votre coffre ni avec vos 12 mots : seulement avec l'accès indiqué ci-dessus.");
+    }
 
     if recovery.is_none() && !args.no_recovery && !has_vault && ui.interactive() {
         ui.warn("Aucune clé de récupération n'est configurée sur cet ordinateur.");
@@ -292,7 +313,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         let p = secrets::nfc(&secrets::read_secret_file(pf)?);
         secrets::ensure_strong(&p, secrets::PasswordFor::File)?;
         Some(p)
-    } else if args.no_password || !key_files.is_empty() {
+    } else if !with_password {
         None
     } else if ui.interactive() {
         Some(secrets::prompt_new_password(
@@ -308,11 +329,18 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
 
     let params = args.kdf.params();
     let mut recipients: Vec<Recipient<'_>> = Vec::new();
+    let mut methods: Vec<&str> = Vec::new();
     if let Some(p) = &password {
+        methods.push("password");
         recipients.push(Recipient::Password {
             password: p.as_bytes(),
             params,
         });
+    }
+    methods.extend(args.key_files.iter().map(|_| "keyfile"));
+    if use_vault {
+        // La clé du coffre a été ajoutée après celles de `-k`.
+        methods.push("vault");
     }
     recipients.extend(key_files.iter().map(Recipient::KeyFile));
     if recipients.is_empty() {
@@ -322,6 +350,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         ));
     }
     if let Some(r) = &recovery {
+        methods.push("recovery");
         recipients.push(Recipient::Recovery(r));
     } else if !args.no_recovery && !has_vault {
         ui.warn("Sans clé de récupération, un mot de passe ou fichier clé perdu signifie des données perdues définitivement.");
@@ -363,10 +392,15 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
                     w,
                     on_progress,
                 );
-                // L'archive est vérifiée en premier : un échec de lecture invaliderait le résultat.
-                join_thread(handle, "la lecture des fichiers")?
-                    .map_err(|e| CliError::io("lecture des fichiers à chiffrer", &e))?;
-                sealed.map_err(CliError::core)
+                match (join_thread(handle, "la lecture des fichiers")?, sealed) {
+                    // Le lecteur n'a vu que la fin du tube : la cause est côté chiffrement.
+                    (Err(e), Err(cause)) if e.kind() == io::ErrorKind::BrokenPipe => {
+                        Err(cause.into())
+                    }
+                    // Un échec de lecture invalide le résultat, même si le chiffrement a abouti.
+                    (Err(e), _) => Err(CliError::io("lecture des fichiers à chiffrer", &e)),
+                    (Ok(()), sealed) => sealed.map_err(CliError::core),
+                }
             }
             None => ombra_core::seal(
                 opts,
@@ -399,15 +433,6 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     };
     pb.finish_and_clear();
 
-    let methods: Vec<&str> = recipients
-        .iter()
-        .map(|r| match r {
-            Recipient::Password { .. } => "password",
-            Recipient::Recovery(_) => "recovery",
-            Recipient::KeyFile(_) if use_vault => "vault",
-            Recipient::KeyFile(_) => "keyfile",
-        })
-        .collect();
     let skipped: Vec<String> = plan
         .as_ref()
         .map(|p| p.skipped.iter().map(|s| s.display().to_string()).collect())
@@ -427,15 +452,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     if let Some(p) = &plan {
         rows.push(Row::kv("Contenu", content_label(p.files, p.dirs, p.bytes)));
     }
-    rows.push(Row::kv_tone(
-        "Accès",
-        if use_vault && recovery.is_some() {
-            "votre coffre · vos 12 mots".to_string()
-        } else {
-            methods_label(&methods)
-        },
-        Tone::Accent,
-    ));
+    rows.push(Row::kv_tone("Accès", methods_label(&methods), Tone::Accent));
     rows.push(Row::kv(
         "Chiffrement",
         "XChaCha20-Poly1305 · noms et dates inclus",
@@ -445,6 +462,28 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         "Gardez une copie de sauvegarde : un fichier endommagé est refusé, pas réparé.",
     ));
     ui.card("Chiffré", Tone::Success, &rows);
+    if password.is_some() && !to_stdout {
+        ui.card(
+            "Pour l'envoyer à quelqu'un",
+            Tone::Accent,
+            &[
+                Row::kv("1", "envoyez le fichier .ombra (e-mail, cloud, clé USB)"),
+                Row::kv(
+                    "2",
+                    "donnez le mot de passe par un autre moyen (appel, SMS)",
+                ),
+                Row::kv(
+                    "3",
+                    concat!(
+                        "il installe ombra : ",
+                        env!("CARGO_PKG_REPOSITORY"),
+                        "/releases"
+                    ),
+                ),
+                Row::kv("4", "il lance ombra, puis choisit « Déchiffrer »"),
+            ],
+        );
+    }
     for s in &skipped {
         ui.warn(&format!("Ignoré (lien ou fichier spécial) : {s}"));
     }
@@ -475,22 +514,24 @@ fn seal_dry_run(
     plan: Option<&archive::Plan>,
     output: &Path,
     recovery: bool,
-    key_files: usize,
     use_vault: bool,
+    with_password: bool,
 ) -> Result<(), CliError> {
+    let key_files = args.key_files.len();
     let access = if use_vault {
         format!(
-            "votre coffre{}",
-            if recovery { " + vos 12 mots" } else { "" }
+            "votre coffre{}{}",
+            if recovery { " + vos 12 mots" } else { "" },
+            if key_files > 0 {
+                format!(" + {key_files} fichier(s) clé")
+            } else {
+                String::new()
+            }
         )
     } else {
         format!(
             "{}{}{}",
-            if args.no_password && args.password_file.is_none() {
-                ""
-            } else {
-                "mot de passe "
-            },
+            if with_password { "mot de passe " } else { "" },
             if key_files > 0 {
                 format!("+ {key_files} fichier(s) clé ")
             } else {
@@ -564,7 +605,7 @@ fn delete_original(
     }
     let not_deleted = |why: String| {
         CliError::with_hint(
-            format!("vérification du fichier chiffré impossible ({why})"),
+            format!("suppression annulée : {why}"),
             "l'original n'a PAS été supprimé",
         )
     };
@@ -574,30 +615,27 @@ fn delete_original(
     let key = header
         .unlock(&ids)
         .map_err(|e| not_deleted(e.to_string()))?;
-    // Déchiffre et relit l'archive entière, sans rien écrire, pour en dresser l'inventaire.
-    let (reader, writer) = io::pipe().map_err(|e| CliError::io("création d'un tube", &e))?;
-    let inventory_thread = archive::spawn_lister(reader, header.flags().compressed);
-    let decrypted = {
-        let mut w = BufWriter::with_capacity(1 << 16, writer);
-        let r = header.decrypt_payload(&key, &mut input, &mut w, &mut |_| {});
-        let f = w.flush();
-        r.map_err(|e| e.to_string())
-            .and_then(|_| f.map_err(|e| e.to_string()))
-    };
-    let inventory = join_thread(inventory_thread, "la vérification")?;
+    let listed = list_archive(&header, &key, &mut input, &mut |_| {});
     spinner.finish_and_clear();
-    decrypted.map_err(not_deleted)?;
-    let listed = inventory.map_err(|e| not_deleted(e.to_string()))?;
-    // L'original ne doit pas avoir changé depuis le chiffrement.
-    let now = archive::plan(original)?;
-    if listed != plan.listing() || now.listing() != listed || !now.skipped.is_empty() {
+    let (_, listed) = listed.map_err(|e| not_deleted(e.message))?;
+    // L'original ne doit pas avoir changé depuis le chiffrement : mêmes tailles, mêmes dates.
+    let unchanged = || -> Result<(), CliError> {
+        if archive::plan(original)?.same_as(plan) {
+            Ok(())
+        } else {
+            Err(not_deleted(
+                "l'original a changé depuis le début du chiffrement".into(),
+            ))
+        }
+    };
+    if listed != plan.listing() {
         return Err(not_deleted(
-            "le contenu chiffré ne correspond pas exactement à l'original, qui a peut-être changé"
-                .into(),
+            "le contenu chiffré ne correspond pas à l'original".into(),
         ));
     }
+    unchanged()?;
     ui.success(&format!(
-        "Fichier chiffré vérifié : {} fichier(s), {} dossier(s), {} identiques à l'original.",
+        "Fichier chiffré relu en entier : {} fichier(s), {} dossier(s), {}. L'original n'a pas changé depuis.",
         listed.files,
         listed.dirs,
         crate::ui::bytes(listed.bytes)
@@ -613,6 +651,8 @@ fn delete_original(
         ui.info("Original conservé.");
         return Ok(false);
     }
+    // La question a pu rester affichée longtemps.
+    unchanged()?;
     let res = if plan.is_dir() {
         fs::remove_dir_all(original)
     } else {
@@ -624,6 +664,57 @@ fn delete_original(
 }
 
 // ------------------------------------------------------------------ open
+
+/// Déchiffre une archive vers le fil qui la lit. En cas d'échec, rend la vraie cause : une
+/// archive refusée ferme le tube, ce que le déchiffrement ne voit que comme une erreur d'écriture.
+fn decrypt_archive<T: Send + 'static>(
+    header: &Header,
+    key: &FileKey,
+    input: &mut dyn Read,
+    on_progress: &mut dyn FnMut(u64),
+    spawn: impl FnOnce(io::PipeReader) -> std::thread::JoinHandle<io::Result<T>>,
+) -> Result<(u64, T), CliError> {
+    let (reader, writer) = io::pipe().map_err(|e| CliError::io("création d'un tube", &e))?;
+    let handle = spawn(reader);
+    let decrypted = {
+        let mut w = BufWriter::with_capacity(1 << 16, writer);
+        let r = header.decrypt_payload(key, input, &mut w, on_progress);
+        let f = w.flush();
+        r.and_then(|n| f.map(|()| n).map_err(Into::into))
+    };
+    match (decrypted, join_thread(handle, "la lecture de l'archive")?) {
+        (Ok(n), Ok(out)) => Ok((n, out)),
+        (Err(ombra_core::Error::Io(e)), Err(x)) if e.kind() == io::ErrorKind::BrokenPipe => {
+            Err(unsafe_archive(&x))
+        }
+        (Err(e), _) => Err(e.into()),
+        (Ok(_), Err(x)) => Err(unsafe_archive(&x)),
+    }
+}
+
+/// Relit une archive entière sans rien écrire, avec les mêmes refus qu'à l'ouverture.
+fn list_archive(
+    header: &Header,
+    key: &FileKey,
+    input: &mut dyn Read,
+    on_progress: &mut dyn FnMut(u64),
+) -> Result<(u64, archive::Listing), CliError> {
+    let compressed = header.flags().compressed;
+    decrypt_archive(header, key, input, on_progress, |r| {
+        archive::spawn_lister(r, compressed)
+    })
+}
+
+/// Signale les restes d'une ouverture tuée avant son nettoyage : ils sont en clair.
+fn warn_leftovers(ui: &Ui, dir: &Path) {
+    for left in fsops::leftovers(dir) {
+        ui.warn(&format!(
+            "Reste d'une opération interrompue : {}",
+            left.display()
+        ));
+        ui.detail("Il peut contenir des données déchiffrées. Si aucun autre ombra n'est en cours, supprimez-le.");
+    }
+}
 
 pub fn open(ui: &Ui, args: &OpenArgs) -> Result<(), CliError> {
     ui.header("Déchiffrement");
@@ -655,6 +746,7 @@ fn open_archive(
         ui.emit_json(&json!({"ok": true, "command": "open", "dry_run": true, "destination": dest.display().to_string()}));
         return Ok(());
     }
+    warn_leftovers(ui, &dest);
     let key = unlock::unlock(ui, header, &args.unlock)?;
     fs::create_dir_all(&dest)
         .map_err(|e| CliError::io(&format!("création de {}", dest.display()), &e))?;
@@ -669,28 +761,14 @@ fn open_archive(
                 &e,
             )
         })?;
-    let (reader, writer) = io::pipe().map_err(|e| CliError::io("création d'un tube", &e))?;
-    let handle =
-        archive::spawn_extractor(reader, header.flags().compressed, tmp.path().to_path_buf());
-
+    let zone = fsops::internet_zone(&args.file);
     let pb = ui.progress(None, "Déchiffrement");
-    let decrypted = {
-        let mut w = BufWriter::with_capacity(1 << 16, writer);
-        let r = header.decrypt_payload(&key, &mut input, &mut w, &mut |n| pb.set_position(n));
-        let f = w.flush();
-        r.and_then(|n| f.map(|()| n).map_err(Into::into))
-    };
-    let extracted = join_thread(handle, "l'extraction")?;
+    let decrypted = decrypt_archive(header, &key, &mut input, &mut |n| pb.set_position(n), |r| {
+        let dir = tmp.path().to_path_buf();
+        archive::spawn_extractor(r, header.flags().compressed, dir, zone)
+    });
     pb.finish_and_clear();
-
-    let report = match (decrypted, extracted) {
-        (Ok(_), Ok(rep)) => rep,
-        (Err(ombra_core::Error::Io(e)), Err(x)) if e.kind() == io::ErrorKind::BrokenPipe => {
-            return Err(unsafe_archive(&x));
-        }
-        (Err(e), _) => return Err(e.into()),
-        (Ok(_), Err(x)) => return Err(unsafe_archive(&x)),
-    };
+    let (_, report) = decrypted?;
 
     let conflicts: Vec<String> = report
         .top_level
@@ -705,7 +783,7 @@ fn open_archive(
             format!(
                 "déjà présent dans {} : {}",
                 dest.display(),
-                conflicts.join(", ")
+                printable(&conflicts.join(", "))
             ),
             Some(
                 "rien n'a été écrit. Choisissez un autre dossier avec -o, ou déplacez l'existant"
@@ -748,7 +826,7 @@ fn open_archive(
             rows.push(Row::bullet(format!("… et {} autre(s)", names.len() - 5)));
             break;
         }
-        rows.push(Row::bullet(dest.join(n).display().to_string()));
+        rows.push(Row::bullet(printable(&dest.join(n).display().to_string())));
     }
     rows.push(Row::Blank);
     rows.push(Row::note(
@@ -766,11 +844,18 @@ fn unsafe_archive(err: &io::Error) -> CliError {
     if crate::fsops::interrupted() {
         return CliError::interrupted();
     }
+    // Un code système (disque plein, droits) n'est pas la faute de l'archive.
+    if err.raw_os_error().is_some() {
+        return CliError::io("écriture des fichiers déchiffrés", err);
+    }
     CliError::new(
         "unsafe_archive",
         exit::INTEGRITY,
-        format!("{err}"),
-        Some("aucun fichier n'a été écrit dans le dossier de destination".into()),
+        printable(&err.to_string()),
+        Some(
+            "aucun fichier n'a été écrit. Nom interdit par Windows : ouvrez ce fichier sous macOS ou Linux"
+                .into(),
+        ),
     )
 }
 
@@ -817,6 +902,9 @@ fn open_raw(
         ui.emit_json(&json!({"ok": true, "command": "open", "dry_run": true, "output": output.display().to_string()}));
         return Ok(());
     }
+    if !to_stdout {
+        warn_leftovers(ui, &fsops::parent_dir(&output));
+    }
     let key = unlock::unlock(ui, header, &args.unlock)?;
     if exists(&output)
         && args.force
@@ -844,6 +932,7 @@ fn open_raw(
             n
         };
         drop(input);
+        fsops::mark_from_internet(file.path(), fsops::internet_zone(&args.file));
         file.commit(args.force)?;
         n
     };
@@ -995,10 +1084,16 @@ pub fn verify(ui: &Ui, args: &VerifyArgs) -> Result<(), CliError> {
     }
     let key = unlock::unlock(ui, &header, &args.unlock)?;
     let pb = ui.progress(None, "Vérification");
-    let n = header.decrypt_payload(&key, &mut input, &mut io::sink(), &mut |n| {
-        pb.set_position(n);
-    })?;
+    let mut on_progress = |n: u64| pb.set_position(n);
+    let checked = if header.flags().archive {
+        list_archive(&header, &key, &mut input, &mut on_progress).map(|(n, _)| n)
+    } else {
+        header
+            .decrypt_payload(&key, &mut input, &mut io::sink(), &mut on_progress)
+            .map_err(CliError::core)
+    };
     pb.finish_and_clear();
+    let n = checked?;
     ui.card(
         "Intégrité vérifiée",
         Tone::Success,

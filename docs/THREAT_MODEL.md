@@ -24,7 +24,7 @@ Il s'applique au format v1 (`docs/FORMAT.md`) et à la version 0.1 de l'outil.
 | **A6. Accès physique à la machine allumée** | lit la RAM, le swap, le fichier d'hibernation | **non** |
 | **A7. Contrainte** | vous oblige à donner le mot de passe | **non** |
 | **A8. Voleur du coffre** | copie `coffre.ombra` (sauvegarde, synchronisation cloud, disque) et l'attaque hors ligne | **oui** si le coffre est lié à l'appareil : il faut aussi le secret du trousseau de votre session |
-| **A9. Configuration falsifiée** | un programme modifie `config.toml` pour y mettre sa propre clé de récupération | **oui** : en mode coffre, la clé de récupération est lue dans le coffre chiffré et authentifié |
+| **A9. Configuration falsifiée** | un programme modifie `config.toml` pour y mettre sa propre clé de récupération | **oui** : en mode coffre, la clé de récupération est lue dans le coffre chiffré et authentifié. Si `coffre.ombra` disparaît, ombra s'arrête et propose la restauration au lieu d'utiliser `config.toml`. Un programme qui efface aussi l'empreinte du coffre dans `config.toml` relève de A5 |
 
 ## 3. Garanties
 
@@ -61,8 +61,18 @@ Il s'applique au format v1 (`docs/FORMAT.md`) et à la version 0.1 de l'outil.
 
 Seuls les fichiers ordinaires et les dossiers sont acceptés. Sont refusés, et l'archive entière
 avec eux : chemins absolus, `..`, liens symboliques et physiques, fichiers spéciaux, entrées en
-double, caractères interdits sous Windows, noms réservés (`CON`, `NUL`, `COM1`...). Rien n'est
-écrit hors du dossier de destination, et rien n'écrase un fichier existant.
+double, noms de plus de 255 caractères ou contenant des caractères de contrôle, plusieurs éléments
+à la racine, plus de 256 dossiers imbriqués, en-têtes de plus de 256 Kio. Sous Windows s'ajoutent
+les caractères interdits et les noms réservés (`CON`, `NUL`, `COM1`...) ; sous Windows et macOS, deux
+noms identiques aux majuscules près. Rien n'est écrit hors du dossier de destination, et rien
+n'écrase un fichier existant.
+
+Les mêmes règles s'appliquent au chiffrement et à `verify` : ombra refuse de chiffrer un nom qu'il ne
+pourrait pas rouvrir sur ce système, et avertit si un nom ne passera pas ailleurs.
+
+Sous Windows, un `.ombra` téléchargé d'Internet transmet sa marque (« Mark of the Web ») aux fichiers
+qui en sortent : Office et SmartScreen restent méfiants. exFAT et FAT32 ne conservent pas cette
+marque.
 
 ## 4. Limites assumées
 
@@ -71,15 +81,15 @@ double, caractères interdits sous Windows, noms réservés (`CON`, `NUL`, `COM1
 | Machine compromise (A5, A6) | un logiciel espion voit le mot de passe et les données en clair | maintenir le système à jour, antivirus, ne pas déchiffrer sur une machine douteuse |
 | Mémoire vive, swap, hibernation | ombra efface ses secrets (`zeroize`) et interdit les vidages mémoire en cas de plantage (Unix : limite à 0 ; Linux : processus non « dumpable »), mais le système peut avoir copié des pages sur disque, et les bibliothèques de saisie peuvent garder des copies temporaires | chiffrer le disque entier (BitLocker, FileVault, LUKS) |
 | Effacement de l'original | `--delete-original` fait une suppression simple. Sur SSD, clé USB, système de fichiers journalisé ou copy-on-write, **aucun outil ne peut garantir** l'effacement physique | chiffrer le disque entier dès le départ |
-| Fichiers temporaires en clair | `open` écrit le contenu déchiffré dans un fichier temporaire à côté de la destination ; en cas d'échec il est supprimé, sans effacement physique | déchiffrer sur un disque chiffré |
+| Fichiers temporaires en clair | `open` écrit le contenu déchiffré dans un fichier temporaire à côté de la destination ; en cas d'échec ou de Ctrl+C il est supprimé, sans effacement physique. Si la fenêtre est fermée ou l'ordinateur coupé pendant l'opération, il **reste sur le disque** (`.ombra-...`) ; ombra le signale à la prochaine ouverture dans le même dossier | déchiffrer sur un disque chiffré, laisser l'opération se terminer |
 | Taille | la taille du contenu est visible : à l'octet près pour un flux brut, à 512 octets près pour un fichier ou dossier (archive) ; avec `--compress`, la taille compressée peut donner des indices sur le contenu | ne pas compresser des données sensibles à cette fuite |
 | Nombre de méthodes d'accès | `info` montre les types d'accès (mot de passe, récupération, fichier clé) et les paramètres Argon2 | sans conséquence pour la confidentialité |
 | `verify --quick` | contrôle une somme SHA-256 non secrète : détecte la corruption accidentelle, **pas** une modification volontaire | utiliser `verify` sans `--quick` |
 | `key recover` | change les méthodes d'accès mais garde la clé de contenu : une **ancienne copie** du fichier s'ouvre encore avec l'ancien mot de passe | si un mot de passe est compromis, déchiffrer puis rechiffrer entièrement |
 | Fichiers piégés coûteux (A4) | les paramètres Argon2 sont bornés (4 Gio, 64 passes) ; au-delà du profil `paranoid`, ombra demande confirmation avant de calculer. Une archive compressée fabriquée par quelqu'un qui connaît la clé peut remplir le disque lors de l'extraction (le dossier temporaire est supprimé en cas d'échec) | n'ouvrir que des fichiers de sources connues, surveiller l'espace disque |
-| Suppression de l'original | `--delete-original` déchiffre et relit toute l'archive, compare le nombre de fichiers, de dossiers et d'octets avec l'original, et refuse si l'original contient des liens ou a changé. Une modification de contenu à taille identique entre la vérification et la suppression reste indétectable | ne pas modifier les fichiers pendant l'opération |
+| Suppression de l'original | `--delete-original` déchiffre et relit toute l'archive, compare le nombre de fichiers, de dossiers et d'octets avec l'original, et refuse si l'original contient des liens ou si la taille ou la date d'un fichier a changé depuis le chiffrement (contrôle refait après votre confirmation). Un programme qui modifie un fichier en gardant sa taille et sa date reste indétectable | ne pas modifier les fichiers pendant l'opération |
 | Coffre personnel | un fichier chiffré avec le coffre ne s'ouvre qu'avec la clé personnelle (256 bits, dans le coffre) ou les 12 mots. Le coffre est protégé par Argon2id 1 Gio / 4 passes appliqué à HMAC(secret d'appareil, mot de passe). Un logiciel qui tourne dans votre session (A5) peut lire le trousseau et enregistrer le mot de passe : la liaison à l'appareil ne protège pas contre lui | garder la session saine ; en cas de doute, rechiffrer avec de nouveaux 12 mots |
-| 12 mots de secours | qui les lit ouvre tous les fichiers du coffre, sur n'importe quel ordinateur ; ils ne sont jamais enregistrés par ombra | papier uniquement, rangé en lieu sûr |
+| 12 mots de secours | qui les lit ouvre tous les fichiers du coffre, sur n'importe quel ordinateur ; ils ne sont jamais enregistrés par ombra | papier uniquement, rangé en lieu sûr. Feuille vue ou perdue : `ombra setup` crée de nouveaux mots ; les anciens fichiers doivent être déchiffrés puis rechiffrés, et une copie déjà volée reste lisible avec les anciens mots |
 | Obscurcissement | ombra ne « cache » rien par obscurcissement : cela n'ajoute aucune sécurité. Le format est public, la sécurité repose uniquement sur les secrets | sans objet |
 | Perte de tous les accès | sans mot de passe, ni clé de récupération, ni fichier clé, les données sont **définitivement perdues** ; il n'existe aucune porte dérobée | créer la clé de récupération et la conserver hors ligne |
 | Canaux auxiliaires | les implémentations RustCrypto sont écrites pour s'exécuter en temps constant, sans garantie formelle sur toutes les plateformes | pertinent surtout pour les machines partagées |

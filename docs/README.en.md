@@ -12,7 +12,8 @@ An open source command line tool.
   X25519 from the audited RustCrypto and dalek libraries.
 - **Nothing tampered with is ever restored**: every 64 KiB block is authenticated; altered,
   truncated or malicious files are rejected and no partial data is left on disk.
-- **Recovery key**: written once on paper, it reopens your files if you forget a password.
+- **12 recovery words**: written once on paper, they reopen your files if you forget the password or
+  lose the computer.
 - **File names and dates are encrypted** too.
 - **Script friendly**: full options, `--json`, stable exit codes, no secret ever on stdout.
 - **Single binary** for Windows, macOS and Linux.
@@ -26,14 +27,20 @@ Download a binary from [Releases](https://github.com/zFusions/ombra/releases), o
 cargo install --locked --git https://github.com/zFusions/ombra ombra
 ```
 
-Verify a download: `gh attestation verify <archive> --repo zFusions/ombra` and
-`sha256sum -c SHA256SUMS.txt`.
+Verify a download: `gh attestation verify <archive> --repo zFusions/ombra` (proves the origin), or
+compare the checksum with `SHA256SUMS.txt` (detects a damaged copy): `sha256sum --ignore-missing -c
+SHA256SUMS.txt` on Linux, `shasum -a 256 <archive>` on macOS, `Get-FileHash <archive>` in PowerShell.
+
+Binaries are not signed with Microsoft or Apple yet, so the system shows a warning at first launch.
+The [beginner's guide](GUIDE_EN.md) explains what to do, and how to open a file you received.
 
 ## Quick start
 
 ```sh
-ombra key recovery-init        # once: create and write down your recovery key
-ombra seal Documents           # creates Documents.ombra
+ombra                          # guided menu; opening a received file needs no setup
+ombra setup                    # once: create your vault (12 words on paper + one password)
+ombra seal Documents           # creates Documents.ombra, protected by your vault
+ombra seal photo.jpg --no-vault  # dedicated password, to send the file to someone
 ombra open Documents.ombra     # restores Documents/ after full verification
 ombra info Documents.ombra     # public metadata only
 ombra verify Documents.ombra   # integrity check, writes nothing

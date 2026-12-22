@@ -150,6 +150,11 @@ impl CliError {
                 exit::USAGE,
                 Some("relisez votre feuille : 12 mots, dans l'ordre, séparés par des espaces"),
             ),
+            CoreError::OutOfMemory => (
+                "memory",
+                exit::GENERIC,
+                Some("fermez des programmes pour libérer de la mémoire, puis réessayez"),
+            ),
             CoreError::Io(e) => return Self::io("lecture/écriture", e),
             _ => ("error", exit::GENERIC, None),
         };

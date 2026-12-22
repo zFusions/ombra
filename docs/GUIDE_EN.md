@@ -1,69 +1,124 @@
 # ombra beginner's guide
 
-No technical knowledge needed. It takes about two minutes.
+No technical knowledge needed.
+
+- You **received** a `.ombra` file? Read parts 1 and 2, that is all.
+- You want to **protect your own files**? Read parts 1 and 3.
+- You want to **send** a file to someone? Read parts 1 and 4.
 
 > The ombra interface is in French for now. This guide gives the French labels you will see,
 > with their meaning.
 
-## 1. What ombra does
+## 1. Install and start ombra
 
-ombra turns a file or folder into a `.ombra` file that cannot be read without your password. You can
-then copy it to a USB stick, send it or upload it: without the password, nobody can see the content
-or even the file names.
+Download the archive for your system from the
+[Releases](https://github.com/zFusions/ombra/releases) page:
 
-## 2. Open a terminal
+| System | File |
+|---|---|
+| Windows | `ombra-v...-x86_64-pc-windows-msvc.zip` |
+| Recent Mac (Apple chip) | `ombra-v...-aarch64-apple-darwin.tar.gz` |
+| Intel Mac | `ombra-v...-x86_64-apple-darwin.tar.gz` |
+| Linux | `ombra-v...-x86_64-unknown-linux-musl.tar.gz` |
 
-- **Windows**: Windows key, type `Terminal`, Enter.
-- **macOS**: Cmd + Space, type `Terminal`, Enter.
-- **Linux**: Ctrl + Alt + T on most systems.
+**Windows**: right-click the archive, "Extract All", then double-click `ombra.exe`. In a terminal
+opened in that folder, type `.\ombra`.
 
-Type `ombra` and press Enter. A menu appears: use the arrow keys, Enter to choose, Esc to quit.
+**Mac and Linux**: double-click the archive to extract it, open a terminal in the resulting folder,
+type `./ombra`.
 
-## 3. First time: the recovery key
+A menu appears: arrow keys to move, Enter to choose, Esc to go back.
 
-Choose **"Créer ma clé de récupération"** (create my recovery key). ombra shows a code starting
-with `OMR1-`.
+### "Windows protected your PC"
 
-1. Write it down **on paper**, clearly.
-2. Keep the paper somewhere safe (a safe, a trusted relative), **not** next to your computer and not
-   in a file.
-3. ombra asks you to type its end to check, then erases it from the screen.
+ombra has no paid signature yet, so Windows does not know its author. First check that the file
+really comes from the Releases page above ([how to verify](README.en.md#install)), then click "More
+info" and "Run anyway". If Smart App Control blocks it, there is no button to bypass it: do not turn
+that protection off for ombra, use another computer.
 
-It is never shown again. It reopens all your files if you forget a password.
+On a Mac, if the system refuses to open ombra: System Settings, "Privacy & Security", "Open Anyway".
 
-## 4. Encrypt
+## 2. Open a file you received
 
-Menu: **"Chiffrer un fichier ou un dossier"** (encrypt a file or folder).
+You do **not** need to create a vault. You need the `.ombra` file and the password given by the
+sender.
 
-1. Drag and drop the file or folder into the terminal window, then Enter.
-2. Choose **"Générer une phrase de passe"** (generate a passphrase, recommended), for example
-   `lamp-orbit-trail-peony-glacier-tuesday-shore`.
-3. Write it down, then type it again to confirm.
+1. Menu: **"Déchiffrer"** (decrypt). On Windows you can also drop the `.ombra` file onto the
+   `ombra.exe` icon.
+2. Drop the file into the window, then Enter.
+3. "Dossier de destination" (destination folder): Enter to keep the suggested one.
+4. Type the password. It is not shown on screen, that is normal.
 
-Result: `Contracts.ombra` appears next to your `Contracts` folder. **The original is not deleted**:
-delete it yourself once you have checked that everything works.
+ombra checks the **whole** file before giving anything back. Stay careful with the content: ombra
+guarantees it was not modified on the way, not that the sender is honest.
 
-## 5. Decrypt
+If ombra asks for **12 words** ("12 mots"), the sender chose "Pour moi" (for me) by mistake. Ask
+them to encrypt the file again with "Pour quelqu'un" (for someone). Never ask for their 12 words.
 
-Menu: **"Déchiffrer un fichier .ombra"** (decrypt), drop the `.ombra` file, choose the destination folder
-(Enter = current folder), type the passphrase.
+## 3. Protect your own files
 
-ombra checks the **whole** file before giving back a single file. If anything was modified or
-damaged, it refuses and says so.
+### Create your vault (once)
 
-## 6. Troubleshooting
+Menu: **"Créer mon coffre"** (create my vault).
+
+1. ombra shows **12 recovery words**. Write them down **on paper** and keep the sheet somewhere
+   safe, not next to the computer and not in a file. They open all your files: give them to nobody.
+2. ombra asks for a few of them to check your copy.
+3. Choose a **password**: it is the only one to remember.
+
+### Encrypt
+
+1. Menu: **"Chiffrer"** (encrypt), drop the file or folder into the window, then Enter.
+2. Choose **"Pour moi"** (for me) and type your vault password.
+
+`Contracts.ombra` appears next to `Contracts`. **The original is not deleted**: delete it yourself
+once you have checked that the `.ombra` file opens.
+
+### Decrypt
+
+Menu: **"Déchiffrer"** (decrypt), drop the file, type your vault password. If the original is still
+there, ombra suggests a new folder: it never overwrites a file.
+
+### Forgotten password, lost or new computer
+
+Menu: **"Plus d'options"** (more options), then **"Mot de passe oublié"** (forgotten password), or
+**"J'ai déjà mes 12 mots"** (I already have my 12 words) on a new computer. Type your 12 words and choose a
+new password.
+
+### Sheet lost or seen by someone
+
+Menu: **"Plus d'options"**, then **"Nouveaux 12 mots"** (new 12 words). Your old files still open
+with your vault on this computer, but **not with the new words**: decrypt them, then encrypt them
+again without delay. If you forget the vault password before that, only the old words will still open
+them. A copy that was already stolen can still be read by anyone who knows the old words.
+
+## 4. Send a file to someone
+
+1. Menu: **"Chiffrer"**, drop the file, choose **"Pour quelqu'un"** (for someone).
+2. Let ombra **generate the password** (recommended), write it down, type it again to confirm.
+3. Send the `.ombra` file. Its name is random so that it reveals nothing.
+4. Give the password **another way**: by phone if the file goes by email.
+5. The recipient follows part 2 of this guide.
+
+This file opens neither with your vault nor with your 12 words: keep the original or write down the
+password.
+
+## 5. Troubleshooting
 
 | Message | Meaning and fix |
 |---|---|
-| "aucune clé fournie ne permet d'ouvrir ce fichier" | wrong password: check caps lock and keyboard layout. Forgotten: `ombra open file.ombra --recovery` with your recovery key |
-| "données corrompues, modifiées ou tronquées" | the file was damaged (incomplete copy, disk): use a backup |
-| "déjà présent dans ..." | a folder with that name exists: choose another destination |
-| "mot de passe refusé" | too short or too predictable: use the generated passphrase |
+| "aucune clé fournie ne permet d'ouvrir ce fichier" | wrong password: check caps lock and keyboard layout |
+| "le coffre de cet ordinateur a disparu" | the vault file is missing: "Plus d'options", "J'ai déjà mes 12 mots" |
+| "données corrompues, modifiées ou tronquées" | incomplete copy or damaged disk: use a backup or ask for the file again |
+| "déjà présent dans ..." | an item with that name exists: choose another folder |
+| "ombra ne pourrait pas rouvrir ces noms" | some names are forbidden on your system: rename the listed files |
+| "archive refusée" | the file contains a forbidden or suspicious name; if it comes from a Mac or Linux, open it there |
+| "Reste d'une opération interrompue" | the window was closed too early. This folder may contain decrypted data: delete it if no other ombra is running |
 
-## 7. Golden rules
+## 6. Golden rules
 
-1. **Without the password or the recovery key, your data is lost forever.** Nobody, not even
-   the author of ombra, can recover it.
+1. **Without the password or the 12 words, your data is lost forever.** Nobody, not even the author
+   of ombra, can recover it.
 2. Keep **a backup** of your `.ombra` files: a damaged file is refused, not repaired.
 3. ombra does not protect a computer infected with spyware.
-4. `ombra doctor` checks your setup and reminds you of good practices.
+4. Let an operation finish before closing the window. To stop it: Ctrl + C.

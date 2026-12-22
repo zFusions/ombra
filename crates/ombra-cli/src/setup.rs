@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use ombra_core::{PHRASE_WORDS, RecoveryPhrase};
+use ombra_core::{KeyFile, PHRASE_WORDS, RecoveryPhrase};
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -45,16 +45,19 @@ pub fn run(ui: &Ui) -> Result<(), CliError> {
     res
 }
 
-/// Accueil : créer le coffre, le restaurer avec les 12 mots, ou reporter.
+/// Accueil : créer le coffre, le restaurer avec les 12 mots, ou reporter. Avec un coffre déjà
+/// en place, propose de nouveaux 12 mots.
 pub fn welcome(ui: &Ui) -> Result<(), CliError> {
     require_terminal(ui)?;
     if vault::exists() {
-        return Err(CliError::with_hint(
-            "votre coffre est déjà configuré sur cet ordinateur",
-            "mot de passe : ombra vault password · oubli ou autres 12 mots : ombra vault restore",
-        ));
+        ui.screen("Nouveaux 12 mots");
+        return new_words(ui);
     }
     ui.screen("Bienvenue");
+    if vault::configured() {
+        ui.warn("Un coffre existait sur cet ordinateur, mais coffre.ombra a disparu.");
+        ui.detail("Restaurez-le avec vos 12 mots : un nouveau coffre n'ouvrirait pas vos anciens fichiers.");
+    }
     ui.card(
         "Votre coffre",
         Tone::Accent,
@@ -77,10 +80,38 @@ pub fn welcome(ui: &Ui) -> Result<(), CliError> {
         0,
     )?;
     match choice {
-        Some(0) => create(ui),
+        Some(0) => create(ui, Vec::new()),
         Some(1) => restore(ui, None, None, false),
         _ => Ok(()),
     }
+}
+
+/// Feuille perdue ou vue par quelqu'un : nouveaux 12 mots, sans perdre l'accès aux anciens
+/// fichiers (leur clé reste dans le coffre).
+pub fn new_words(ui: &Ui) -> Result<(), CliError> {
+    require_terminal(ui)?;
+    ui.card(
+        "Créer de nouveaux 12 mots",
+        Tone::Warn,
+        &[
+            Row::text("À faire si votre feuille est perdue ou si quelqu'un l'a vue."),
+            Row::Blank,
+            Row::bullet("Vos prochains fichiers s'ouvriront avec les nouveaux mots."),
+            Row::bullet(
+                "Vos fichiers actuels ne s'ouvriront plus qu'avec le mot de passe de ce coffre, ou les anciens mots.",
+            ),
+            Row::bullet(
+                "Déchiffrez-les puis rechiffrez-les vite : si vous oubliez ce mot de passe avant, les nouveaux mots ne les récupéreront pas.",
+            ),
+        ],
+    );
+    eprintln!();
+    if !ui.confirm("Créer de nouveaux 12 mots ?", false)? {
+        ui.info("Rien n'a changé.");
+        return Ok(());
+    }
+    let previous = vault::unlock(ui, None)?.into_previous();
+    create(ui, previous)
 }
 
 /// Avertit si une ancienne clé de récupération (sans coffre) va être remplacée.
@@ -133,8 +164,10 @@ fn pick_positions() -> Result<Vec<usize>, CliError> {
     Ok(picked)
 }
 
-fn create(ui: &Ui) -> Result<(), CliError> {
-    confirm_replace_legacy(ui)?;
+fn create(ui: &Ui, previous: Vec<KeyFile>) -> Result<(), CliError> {
+    if previous.is_empty() {
+        confirm_replace_legacy(ui)?;
+    }
     let phrase = RecoveryPhrase::generate()?;
     let words = phrase.words();
     loop {
@@ -169,8 +202,30 @@ fn create(ui: &Ui) -> Result<(), CliError> {
     ui.screen_steps("Création du coffre", &STEPS, 2);
     eprintln!();
     let password = secrets::prompt_new_password(ui, secrets::PasswordFor::Vault)?;
-    let binding = vault::choose_binding(ui, false)?;
-    finish(ui, &phrase, &password, binding, "Coffre créé", "setup")
+    let renewed = !previous.is_empty();
+    // Coffre volontairement non lié (copié entre plusieurs machines) : ce choix est conservé.
+    let binding = if renewed && vault::binding()? == vault::Binding::PasswordOnly {
+        vault::Binding::PasswordOnly
+    } else {
+        vault::choose_binding(ui, false)?
+    };
+    finish(
+        ui,
+        &phrase,
+        &password,
+        binding,
+        previous,
+        if renewed {
+            "Nouveaux 12 mots enregistrés"
+        } else {
+            "Coffre créé"
+        },
+        "setup",
+    )?;
+    if renewed {
+        ui.warn("Déchiffrez puis rechiffrez vos anciens fichiers : les nouveaux mots ne les ouvrent pas.");
+    }
+    Ok(())
 }
 
 /// Demande quelques mots ; `false` après trop d'erreurs sur un mot.
@@ -210,19 +265,22 @@ fn restore(
             vault::prompt_phrase(ui)?
         }
     };
-    if vault::matches_config(&phrase)? == Some(false) {
-        if existed {
-            ui.warn("Ces 12 mots ne correspondent pas au coffre de cet ordinateur.");
-            ui.detail("Les fichiers chiffrés avec le coffre actuel ne s'ouvriront plus qu'avec SES 12 mots.");
-            if !ui.confirm("Remplacer le coffre par celui de ces 12 mots ?", false)? {
-                return Err(CliError::with_hint(
-                    "restauration annulée",
-                    "le coffre actuel est conservé. Vérifiez vos 12 mots",
-                ));
-            }
+    let same = vault::matches_config(&phrase)?;
+    if vault::configured() && same != Some(true) {
+        ui.warn(if same.is_some() {
+            "Ces 12 mots ne correspondent pas au coffre de cet ordinateur."
         } else {
-            confirm_replace_legacy(ui)?;
+            "Impossible de vérifier que ces 12 mots sont ceux du coffre actuel (config.toml manque)."
+        });
+        ui.detail("S'ils sont différents, les fichiers du coffre actuel ne s'ouvriront plus qu'avec SES 12 mots.");
+        if !ui.confirm("Remplacer le coffre par celui de ces 12 mots ?", false)? {
+            return Err(CliError::with_hint(
+                "restauration annulée",
+                "le coffre actuel est conservé. Vérifiez vos 12 mots",
+            ));
         }
+    } else if same == Some(false) {
+        confirm_replace_legacy(ui)?;
     }
     ui.success("12 mots reconnus.");
     let password = vault::new_password(ui, password_file)?;
@@ -232,6 +290,7 @@ fn restore(
         &phrase,
         &password,
         binding,
+        Vec::new(),
         if existed {
             "Nouveau mot de passe enregistré"
         } else {
@@ -246,11 +305,12 @@ fn finish(
     phrase: &RecoveryPhrase,
     password: &Secret,
     binding: vault::Binding,
+    previous: Vec<KeyFile>,
     title: &str,
     command: &str,
 ) -> Result<(), CliError> {
     let spinner = ui.spinner("Enregistrement du coffre…");
-    let res = vault::install(phrase, password, binding);
+    let res = vault::install(phrase, password, binding, previous);
     spinner.finish_and_clear();
     let path = res?;
     ui.screen(title);
@@ -324,7 +384,11 @@ fn status(ui: &Ui) -> Result<(), CliError> {
             "Aucun coffre",
             Tone::Warn,
             &[
-                Row::text("Créez-le en 2 minutes : ombra setup"),
+                Row::text(if vault::configured() {
+                    "coffre.ombra a disparu : restaurez-le avec vos 12 mots (ombra vault restore)"
+                } else {
+                    "Créez-le en 2 minutes : ombra setup"
+                }),
                 Row::text("Vous avez déjà vos 12 mots ? ombra vault restore"),
             ],
         );

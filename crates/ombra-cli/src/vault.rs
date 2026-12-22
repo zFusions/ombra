@@ -42,6 +42,23 @@ pub struct Opened {
     pub profile: KeyFile,
     /// Clé publique de récupération (dérivée des 12 mots), authentifiée par le coffre.
     pub recovery: RecoveryPublicKey,
+    /// Clés personnelles d'anciens 12 mots : elles ouvrent encore les fichiers d'avant.
+    pub previous: Vec<KeyFile>,
+}
+
+impl Opened {
+    /// Toutes les clés qui peuvent ouvrir un fichier de ce coffre, l'actuelle d'abord.
+    pub fn identities(&self) -> Vec<Identity<'_>> {
+        std::iter::once(&self.profile)
+            .chain(&self.previous)
+            .map(Identity::KeyFile)
+            .collect()
+    }
+
+    /// Clés à garder quand ce coffre passe à de nouveaux 12 mots.
+    pub fn into_previous(self) -> Vec<KeyFile> {
+        std::iter::once(self.profile).chain(self.previous).collect()
+    }
 }
 
 /// Protection du coffre sur cet ordinateur.
@@ -61,6 +78,11 @@ pub fn path() -> Result<PathBuf, CliError> {
 /// Un coffre est-il configuré sur cet ordinateur ?
 pub fn exists() -> bool {
     path().is_ok_and(|p| p.is_file())
+}
+
+/// Un coffre a-t-il été créé ici, même si `coffre.ombra` a disparu depuis ?
+pub fn configured() -> bool {
+    exists() || Config::load().is_ok_and(|c| c.vault_fingerprint.is_some())
 }
 
 /// Empreinte publique d'un coffre (16 octets en hexadécimal), dérivée de sa clé de récupération.
@@ -105,11 +127,14 @@ fn kdf_input(password: &[u8]) -> Result<Zeroizing<Vec<u8>>, CliError> {
 }
 
 fn contents(opened: &Opened) -> Zeroizing<String> {
-    let mut s = Zeroizing::new(String::with_capacity(256));
+    // Capacité réservée d'avance : aucune réallocation ne laisse de copie non effacée.
+    let mut s = Zeroizing::new(String::with_capacity(256 + 96 * opened.previous.len()));
     s.push_str(HEADER_LINE);
     s.push('\n');
-    s.push_str(&opened.profile.to_encoded());
-    s.push('\n');
+    for key in std::iter::once(&opened.profile).chain(&opened.previous) {
+        s.push_str(&key.to_encoded());
+        s.push('\n');
+    }
     s.push_str(&opened.recovery.to_encoded());
     s.push('\n');
     s
@@ -124,13 +149,19 @@ fn invalid() -> CliError {
 
 fn parse(text: &str) -> Result<Opened, CliError> {
     let mut profile = None;
+    let mut previous = Vec::new();
     let mut recovery = None;
     for line in text.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if line.starts_with("OMK1") && profile.is_none() {
-            profile = Some(KeyFile::from_encoded(line).map_err(|_| invalid())?);
+        if line.starts_with("OMK1") {
+            let key = KeyFile::from_encoded(line).map_err(|_| invalid())?;
+            if profile.is_none() {
+                profile = Some(key);
+            } else {
+                previous.push(key);
+            }
         } else if line.starts_with("OMP1") && recovery.is_none() {
             recovery = Some(RecoveryPublicKey::from_encoded(line).map_err(|_| invalid())?);
         } else {
@@ -138,7 +169,11 @@ fn parse(text: &str) -> Result<Opened, CliError> {
         }
     }
     match (profile, recovery) {
-        (Some(profile), Some(recovery)) => Ok(Opened { profile, recovery }),
+        (Some(profile), Some(recovery)) => Ok(Opened {
+            profile,
+            recovery,
+            previous,
+        }),
         _ => Err(invalid()),
     }
 }
@@ -209,21 +244,31 @@ fn read(kdf_secret: &[u8]) -> Result<Opened, CliError> {
 }
 
 fn wrong_password() -> CliError {
+    // Sans config.toml, ombra ne sait plus que le coffre est lié à l'appareil : le bon mot de
+    // passe est alors refusé.
+    let hint = if Config::load().is_ok_and(|c| c.vault_fingerprint.is_none()) {
+        "si le mot de passe est bon, c'est que config.toml a disparu : ombra vault restore, avec vos 12 mots"
+    } else {
+        "vérifiez les majuscules et la disposition du clavier. Oublié ? Menu « Plus d'options », \
+         « Mot de passe oublié » (ou ombra vault restore), avec vos 12 mots"
+    };
     CliError::new(
         "wrong_key",
         exit::WRONG_KEY,
         "mot de passe du coffre incorrect".to_string(),
-        Some(
-            "vérifiez les majuscules et la disposition du clavier. Oublié ? \
-             ombra vault restore, avec vos 12 mots"
-                .into(),
-        ),
+        Some(hint.into()),
     )
 }
 
 /// Ouvre le coffre : mot de passe lu dans un fichier, ou demandé (3 essais).
 pub fn unlock(ui: &Ui, password_file: Option<&Path>) -> Result<Opened, CliError> {
     if !exists() {
+        if configured() {
+            return Err(CliError::with_hint(
+                "le coffre de cet ordinateur a disparu (coffre.ombra introuvable)",
+                "restaurez-le avec vos 12 mots : ombra vault restore. Pour vous en passer cette fois : --no-vault",
+            ));
+        }
         return Err(CliError::with_hint(
             "aucun coffre n'est configuré sur cet ordinateur",
             "créez-le avec ombra setup (ou restaurez-le avec vos 12 mots : ombra vault restore)",
@@ -236,7 +281,7 @@ pub fn unlock(ui: &Ui, password_file: Option<&Path>) -> Result<Opened, CliError>
     if !ui.interactive() {
         return Err(CliError::usage(
             "le coffre demande son mot de passe",
-            "lancez la commande dans un terminal, ou ajoutez --vault-password-file FICHIER",
+            "lancez la commande dans un terminal, ou ajoutez --vault-password-file FICHIER (--no-vault pour ne pas l'utiliser)",
         ));
     }
     for n in 1..=MAX_TRIES {
@@ -276,14 +321,17 @@ fn attempt_one(ui: &Ui, password: &str) -> Result<Option<Opened>, CliError> {
 
 /// Installe le coffre à partir des 12 mots. Utilisé à la création, à la restauration et en cas
 /// d'oubli du mot de passe. Avec `Binding::Device`, un nouveau secret d'appareil est créé.
+/// `previous` : clés de l'ancien coffre à garder, si on a pu l'ouvrir.
 pub fn install(
     phrase: &RecoveryPhrase,
     password: &Secret,
     binding: Binding,
+    previous: Vec<KeyFile>,
 ) -> Result<PathBuf, CliError> {
     let opened = Opened {
         profile: phrase.profile_key()?,
         recovery: phrase.recovery_secret()?.public_key(),
+        previous,
     };
     let fp = fingerprint(&opened.recovery);
     let device_secret = match binding {
@@ -403,4 +451,36 @@ pub fn choose_binding(ui: &Ui, no_device_binding: bool) -> Result<Binding, CliEr
         "trousseau du système indisponible",
         "déverrouillez votre trousseau et réessayez, ou acceptez explicitement --no-device-binding",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anciennes_cles_gardees_avec_de_nouveaux_mots() -> Result<(), CliError> {
+        let opened = |previous| -> Result<Opened, CliError> {
+            let phrase = RecoveryPhrase::generate()?;
+            Ok(Opened {
+                profile: phrase.profile_key()?,
+                recovery: phrase.recovery_secret()?.public_key(),
+                previous,
+            })
+        };
+        let encoded = |o: &Opened| o.profile.to_encoded().to_string();
+        let first = opened(Vec::new())?;
+        let first_key = encoded(&first);
+        let second = opened(first.into_previous())?;
+        let reread = parse(&contents(&second))?;
+        // Les nouveaux fichiers utilisent la nouvelle clé, l'ancienne reste disponible.
+        assert_eq!(encoded(&reread), encoded(&second));
+        assert_eq!(reread.identities().len(), 2);
+        let kept: Vec<String> = reread
+            .previous
+            .iter()
+            .map(|k| k.to_encoded().to_string())
+            .collect();
+        assert_eq!(kept, [first_key]);
+        Ok(())
+    }
 }

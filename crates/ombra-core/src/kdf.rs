@@ -109,7 +109,10 @@ impl Argon2Params {
         let mut out = Zeroizing::new([0u8; 32]);
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
             .hash_password_into(password, salt, out.as_mut())
-            .map_err(|_| Error::Crypto)?;
+            .map_err(|e| match e {
+                argon2::Error::OutOfMemory => Error::OutOfMemory,
+                _ => Error::Crypto,
+            })?;
         Ok(out)
     }
 }

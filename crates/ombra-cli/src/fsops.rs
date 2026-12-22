@@ -30,6 +30,11 @@ pub fn interrupted() -> bool {
     INTERRUPTED.load(Ordering::SeqCst)
 }
 
+/// Oublie un Ctrl+C déjà traité : en mode guidé, l'opération suivante doit pouvoir démarrer.
+pub fn clear_interrupt() {
+    INTERRUPTED.store(false, Ordering::SeqCst);
+}
+
 /// Marque une opération en cours tant que le garde existe.
 pub struct Busy;
 
@@ -117,6 +122,10 @@ impl AtomicFile {
         })
     }
 
+    pub fn path(&self) -> &Path {
+        self.tmp.path()
+    }
+
     pub fn writer(&self) -> BufWriter<InterruptibleWrite<&File>> {
         BufWriter::with_capacity(1 << 16, InterruptibleWrite(self.tmp.as_file()))
     }
@@ -129,12 +138,18 @@ impl AtomicFile {
             .map_err(|e| CliError::io("synchronisation sur le disque", &e))?;
         let dest = self.dest;
         let res = if overwrite {
-            self.tmp.persist(&dest)
+            self.tmp.persist(&dest).map(|_| ()).map_err(|e| e.error)
         } else {
-            self.tmp.persist_noclobber(&dest)
+            match self.tmp.persist_noclobber(&dest) {
+                Ok(_) => Ok(()),
+                // macOS sur clé USB exFAT : renommage exclusif non pris en charge.
+                Err(e) if cfg!(unix) && e.error.kind() != io::ErrorKind::AlreadyExists => {
+                    reserve_and_rename(e.file.path(), &dest)
+                }
+                Err(e) => Err(e.error),
+            }
         };
-        res.map(|_| ())
-            .map_err(|e| CliError::io(&format!("écriture de {}", dest.display()), &e.error))?;
+        res.map_err(|e| CliError::io(&format!("écriture de {}", dest.display()), &e))?;
         sync_parent(&dest);
         Ok(())
     }
@@ -171,12 +186,103 @@ pub fn move_no_clobber(src: &Path, dst: &Path) -> io::Result<()> {
         res
     } else {
         // Un lien dur échoue si `dst` existe : réservation et placement en une seule opération.
-        std::fs::hard_link(src, dst)?;
-        std::fs::remove_file(src)
+        match std::fs::hard_link(src, dst) {
+            Ok(()) => std::fs::remove_file(src),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+            // exFAT et FAT32 (clés USB) n'ont pas de liens durs.
+            Err(_) => reserve_and_rename(src, dst),
+        }
     }
+}
+
+/// Place un fichier sans écraser, là où le système n'offre pas d'opération unique : le nom est
+/// d'abord réservé (échec s'il existe), puis notre propre fichier vide est remplacé.
+fn reserve_and_rename(src: &Path, dst: &Path) -> io::Result<()> {
+    File::options().write(true).create_new(true).open(dst)?;
+    std::fs::rename(src, dst).inspect_err(|_| {
+        let _ = std::fs::remove_file(dst);
+    })
+}
+
+/// Restes d'une opération tuée avant son nettoyage (fenêtre fermée, coupure de courant).
+pub fn leftovers(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".ombra-"))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Flux NTFS où Windows note l'origine d'un fichier.
+#[cfg(windows)]
+fn zone_stream(path: &Path) -> Option<PathBuf> {
+    let mut name = path.file_name()?.to_os_string();
+    name.push(":Zone.Identifier");
+    // Avec son dossier : « a:Zone.Identifier » seul désignerait le lecteur A.
+    Some(parent_dir(path).join(name))
+}
+
+/// Zone d'origine (3 : Internet, 4 : site sensible) d'un fichier téléchargé, sous Windows.
+pub fn internet_zone(path: &Path) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        let mut text = Vec::new();
+        File::open(zone_stream(path)?)
+            .ok()?
+            .take(4096)
+            .read_to_end(&mut text)
+            .ok()?;
+        String::from_utf8_lossy(&text)
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("ZoneId=")?.trim().parse().ok())
+            .filter(|zone| *zone >= 3)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Reporte la marque « vient d'Internet » : Office et `SmartScreen` restent prudents avec le
+/// fichier déchiffré. Au mieux : exFAT et FAT32 ne savent pas la conserver.
+pub fn mark_from_internet(path: &Path, zone: Option<u32>) {
+    #[cfg(windows)]
+    if let (Some(zone), Some(stream)) = (zone, zone_stream(path)) {
+        let _ = std::fs::write(stream, format!("[ZoneTransfer]\r\nZoneId={zone}\r\n"));
+    }
+    #[cfg(not(windows))]
+    let _ = (path, zone);
 }
 
 /// Le chemin existe-t-il (y compris lien cassé) ?
 pub fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placement_sans_jamais_ecraser() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        for place in [move_no_clobber, reserve_and_rename] {
+            std::fs::write(&src, "nouveau")?;
+            std::fs::write(&dst, "existant")?;
+            assert!(place(&src, &dst).is_err());
+            assert_eq!(std::fs::read_to_string(&dst)?, "existant");
+            assert_eq!(std::fs::read_to_string(&src)?, "nouveau");
+            std::fs::remove_file(&dst)?;
+            place(&src, &dst)?;
+            assert_eq!(std::fs::read_to_string(&dst)?, "nouveau");
+            assert!(!exists(&src));
+            std::fs::remove_file(&dst)?;
+        }
+        Ok(())
+    }
 }
