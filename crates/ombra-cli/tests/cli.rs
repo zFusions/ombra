@@ -489,6 +489,7 @@ fn malicious_archive(
         flags: Flags {
             archive: true,
             compressed: false,
+            signed: false,
         },
         ..SealOptions::default()
     };
@@ -1712,7 +1713,7 @@ fn coffre_mise_a_jour_des_anciens_fichiers() {
     let shared = fs::read(env.p("d/b.txt.ombra")).unwrap();
     env.cmd()
         .args(["seal", "d/a.txt", "--to", &old_address, "-o", "recu.ombra"])
-        .args(["--no-vault", "--no-recovery"])
+        .args(["--no-vault", "--anonymous", "--no-recovery"])
         .assert()
         .success();
 
@@ -1902,4 +1903,80 @@ fn adresse_et_ancienne_cle_de_recuperation() {
         .success()
         .stdout(predicate::str::contains(r#""post_quantum":true"#))
         .stdout(predicate::str::contains("recovery").not());
+}
+
+/// Deux personnes avec chacune un coffre : le destinataire sait qui envoie.
+#[test]
+fn expediteur_verifie() {
+    let (alice, bob) = (Env::new(), Env::new());
+    let _g = vault_guard();
+    install_vault(&alice);
+    install_vault(&bob);
+    let vault = |env: &Env, args: &[&str]| {
+        let mut c = env.cmd();
+        c.args(args)
+            .args(["--vault-password-file", "mdp.txt", "--json"]);
+        c
+    };
+    fs::write(bob.p("alice.txt"), address_of(&alice)).unwrap();
+    fs::write(alice.p("bob.txt"), address_of(&bob)).unwrap();
+    fs::write(alice.p("a.txt"), "secret").unwrap();
+    let seal = |out: &str, extra: &[&str]| {
+        let mut args = vec!["seal", "a.txt", "--to-file", "bob.txt", "-o", out];
+        args.extend(extra);
+        vault(&alice, &args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(format!(
+                r#""signed":{}"#,
+                extra.is_empty()
+            )));
+        fs::copy(alice.p(out), bob.p(out)).unwrap();
+    };
+    seal("signe.ombra", &[]);
+    seal("anonyme.ombra", &["--anonymous"]);
+    let verify = |env: &Env, file: &str, expected: &str| {
+        vault(env, &["verify", file])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(expected));
+    };
+    verify(&alice, "signe.ombra", r#""status":"self""#);
+    verify(&bob, "signe.ombra", r#""status":"unknown""#);
+    verify(&bob, "anonyme.ombra", r#""status":"unsigned""#);
+    vault(&bob, &["contact", "add", "Alice", "alice.txt", "-y"])
+        .assert()
+        .success();
+    vault(&bob, &["open", "signe.ombra", "-o", "r"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            r#""name":"Alice","status":"contact""#,
+        ));
+    assert_eq!(fs::read_to_string(bob.p("r/a.txt")).unwrap(), "secret");
+
+    // Fin du fichier (expéditeur) changée, somme publique recalculée : rien n'est écrit.
+    let mut bytes = fs::read(bob.p("signe.ombra")).unwrap();
+    let end = bytes.len() - 32;
+    bytes[end - 1] ^= 1;
+    let sum = <sha2::Sha256 as sha2::Digest>::digest(&bytes[..end]);
+    bytes[end..].copy_from_slice(&sum);
+    fs::write(bob.p("faux.ombra"), bytes).unwrap();
+    vault(&bob, &["open", "faux.ombra", "-o", "f"])
+        .assert()
+        .code(4)
+        .stdout(predicate::str::contains(
+            "signature de l'expéditeur invalide",
+        ));
+    assert!(!bob.p("f/a.txt").exists());
+
+    // Sans mot de passe du coffre : refus explicite, jamais un envoi non signé en silence.
+    alice
+        .cmd()
+        .args(["seal", "a.txt", "--to-file", "bob.txt", "--no-vault"])
+        .args(["-o", "muet.ombra"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--anonymous"));
+    assert!(!alice.p("muet.ombra").exists());
 }

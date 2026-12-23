@@ -4,7 +4,7 @@
 
 use std::sync::OnceLock;
 
-use ombra_core::{AddressSecret, Identity, KeyFile, Recipient, SealOptions, open, seal};
+use ombra_core::{AddressSecret, Identity, KeyFile, Recipient, SealOptions, open, seal_signed};
 use libfuzzer_sys::fuzz_target;
 
 // Clé de test publique (octets 0..32), jamais utilisée pour de vraies données.
@@ -18,7 +18,7 @@ fn reference() -> &'static (AddressSecret, KeyFile, Vec<u8>) {
         let address = secret.address();
         let recipients = [Recipient::KeyFile(&key), Recipient::Address(&address)];
         let mut sealed = Vec::new();
-        seal(SealOptions::default(), &recipients, &mut &b"ombra fuzz"[..], &mut sealed, &mut |_| {})
+        seal_signed(SealOptions::default(), &secret, &recipients, &mut &b"ombra fuzz"[..], &mut sealed, &mut |_| {})
             .expect("chiffrement de référence");
         (secret, key, sealed)
     })

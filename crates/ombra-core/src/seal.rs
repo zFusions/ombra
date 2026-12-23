@@ -17,12 +17,14 @@ use crate::header::{
 use crate::kdf::Argon2Params;
 use crate::keys::{Address, AddressSecret, KeyFile, RecoveryPublicKey, RecoverySecret};
 use crate::rand::{OsRandom, RandomSource};
+use crate::sender::{Sender, SenderBox};
 use crate::stream::{self, HashingWriter, StructureReport};
 
 type Key32 = Zeroizing<[u8; 32]>;
 
 const INFO_HEADER_MAC: &[u8] = b"ombra/v1/header-mac";
 const INFO_PAYLOAD: &[u8] = b"ombra/v1/payload";
+const INFO_SENDER: &[u8] = b"ombra/v1/sender";
 const INFO_RECOVERY: &[u8] = b"ombra/v1/recovery";
 const INFO_KEYFILE: &[u8] = b"ombra/v1/keyfile";
 const INFO_ADDRESS_SLOT: &[u8] = b"ombra/v1/address";
@@ -56,6 +58,14 @@ impl FileKey {
 
     fn payload_key(&self, salt: &[u8; 16]) -> Result<Key32> {
         hkdf32(Some(salt), self.0.as_ref(), INFO_PAYLOAD)
+    }
+
+    fn sender_box(&self, header: &Header) -> Result<Option<SenderBox>> {
+        if !header.flags.signed {
+            return Ok(None);
+        }
+        let key = hkdf32(Some(&header.payload_salt), self.0.as_ref(), INFO_SENDER)?;
+        SenderBox::new(&key).map(Some)
     }
 }
 
@@ -141,6 +151,15 @@ pub struct SealSummary {
     pub plaintext_len: u64,
     /// Taille totale du fichier produit.
     pub sealed_len: u64,
+}
+
+/// Résultat d'un déchiffrement complet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payload {
+    /// Octets de contenu déchiffrés.
+    pub plaintext_len: u64,
+    /// Expéditeur, si le fichier est signé (signature vérifiée).
+    pub sender: Option<Sender>,
 }
 
 /// Donnée authentifiée d'un emplacement : son type et ses paramètres. Le reste de
@@ -280,11 +299,41 @@ pub fn seal<R: Read + ?Sized, W: Write>(
     output: W,
     progress: &mut dyn FnMut(u64),
 ) -> Result<SealSummary> {
-    seal_with_rng(options, recipients, input, output, progress, &mut OsRandom)
+    seal_with_rng(
+        options,
+        None,
+        recipients,
+        input,
+        output,
+        progress,
+        &mut OsRandom,
+    )
+}
+
+/// Comme [`seal`], en signant tout le fichier chiffré au nom de `sender`. Un destinataire ne peut
+/// donc ni changer le contenu, ni transmettre le fichier à quelqu'un d'autre sous ce nom.
+pub fn seal_signed<R: Read + ?Sized, W: Write>(
+    options: SealOptions,
+    sender: &AddressSecret,
+    recipients: &[Recipient<'_>],
+    input: &mut R,
+    output: W,
+    progress: &mut dyn FnMut(u64),
+) -> Result<SealSummary> {
+    seal_with_rng(
+        options,
+        Some(sender),
+        recipients,
+        input,
+        output,
+        progress,
+        &mut OsRandom,
+    )
 }
 
 pub(crate) fn seal_with_rng<R: Read + ?Sized, W: Write>(
     options: SealOptions,
+    sender: Option<&AddressSecret>,
     recipients: &[Recipient<'_>],
     input: &mut R,
     output: W,
@@ -306,7 +355,10 @@ pub(crate) fn seal_with_rng<R: Read + ?Sized, W: Write>(
     rng.fill(&mut nonce_prefix)?;
     let mut header = Header {
         chunk_log2: options.chunk_log2,
-        flags: options.flags,
+        flags: Flags {
+            signed: sender.is_some(),
+            ..options.flags
+        },
         slots,
         payload_salt,
         nonce_prefix,
@@ -324,6 +376,10 @@ pub(crate) fn seal_with_rng<R: Read + ?Sized, W: Write>(
     let stream = stream::make_stream(&payload_key, &header.nonce_prefix)?;
     let plaintext_len =
         stream::encrypt_payload(&stream, header.chunk_size(), input, &mut out, progress)?;
+    if let (Some(secret), Some(sender_box)) = (sender, fk.sender_box(&header)?) {
+        let sealed = sender_box.seal(secret, &out.digest())?;
+        out.write_all(&sealed)?;
+    }
     let (_, sealed_len) = out.finish()?;
     Ok(SealSummary {
         plaintext_len,
@@ -387,29 +443,41 @@ impl Header {
         input: &mut R,
         output: &mut W,
         progress: &mut dyn FnMut(u64),
-    ) -> Result<u64> {
+    ) -> Result<Payload> {
         self.verify_mac(key)?;
         let payload_key = key.payload_key(&self.payload_salt)?;
         let stream = stream::make_stream(&payload_key, &self.nonce_prefix)?;
-        stream::decrypt_payload(
+        let (plaintext_len, sender) = stream::decrypt_payload(
             &stream,
             self.chunk_size(),
             &self.to_bytes(),
+            key.sender_box(self)?.as_ref(),
             input,
             output,
             progress,
-        )
+        )?;
+        Ok(Payload {
+            plaintext_len,
+            sender,
+        })
     }
 
     /// Vérifie la structure et la somme finale sans clé (corruption accidentelle seulement).
     pub fn verify_structure<R: Read + ?Sized>(&self, input: &mut R) -> Result<StructureReport> {
-        stream::verify_structure(self.chunk_size(), &self.to_bytes(), input)
+        stream::verify_structure(
+            self.chunk_size(),
+            &self.to_bytes(),
+            self.flags.signed,
+            input,
+        )
     }
 }
 
 /// Change les méthodes d'accès d'un fichier sans le déchiffrer sur disque :
 /// la clé de fichier est ré-enveloppée pour `recipients`, chaque bloc est
 /// authentifié puis recopié à l'identique.
+///
+/// La signature de l'expéditeur couvrait les anciens accès : elle est vérifiée, puis retirée.
 ///
 /// La clé de contenu ne change pas : une ancienne copie du fichier reste ouvrable
 /// avec les anciennes méthodes. Pour révoquer un secret compromis, rechiffrez
@@ -449,6 +517,10 @@ pub(crate) fn rekey_with_rng<R: Read + ?Sized, W: Write>(
     let mut header = Header {
         slots,
         mac: [0; 32],
+        flags: Flags {
+            signed: false,
+            ..old.flags
+        },
         ..old.clone()
     };
     let tag = fk
@@ -461,10 +533,11 @@ pub(crate) fn rekey_with_rng<R: Read + ?Sized, W: Write>(
     out.write_all(&header.to_bytes())?;
     let payload_key = fk.payload_key(&old.payload_salt)?;
     let stream = stream::make_stream(&payload_key, &old.nonce_prefix)?;
-    let plaintext_len = stream::copy_payload_verified(
+    let (plaintext_len, _) = stream::copy_payload_verified(
         &stream,
         old.chunk_size(),
         &old.to_bytes(),
+        fk.sender_box(&old)?.as_ref(),
         input,
         &mut out,
         progress,
@@ -506,11 +579,11 @@ pub fn open<R: Read + ?Sized, W: Write + ?Sized>(
     input: &mut R,
     output: &mut W,
     progress: &mut dyn FnMut(u64),
-) -> Result<(Header, u64)> {
+) -> Result<(Header, Payload)> {
     let header = Header::read(input)?;
     let key = header.unlock(identities)?;
-    let n = header.decrypt_payload(&key, input, output, progress)?;
-    Ok((header, n))
+    let payload = header.decrypt_payload(&key, input, output, progress)?;
+    Ok((header, payload))
 }
 
 #[cfg(test)]

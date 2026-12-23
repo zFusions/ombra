@@ -56,6 +56,9 @@ pub enum Error {
     /// La somme de contrôle finale ne correspond pas.
     #[error("somme de contrôle finale incorrecte : fichier corrompu")]
     ChecksumMismatch,
+    /// La signature de l'expéditeur est fausse.
+    #[error("signature de l'expéditeur invalide : ce fichier ne vient pas de qui il prétend")]
+    SenderAuthFailed,
     /// Clé texte mal saisie ou mal formée.
     #[error("clé mal formée : {0}")]
     InvalidKeyEncoding(&'static str),

@@ -117,6 +117,14 @@ Le destinataire doit avoir créé son coffre (partie 3).
 4. Envoyez le fichier `.ombra` : il l'ouvre avec le mot de passe de son coffre. Aucun mot de passe à
    transmettre.
 
+À l'ouverture, ombra indique qui a envoyé le fichier :
+
+| Ligne « Expéditeur » | Sens |
+|---|---|
+| « Léo · signature vérifiée » | le fichier vient bien de Léo |
+| « inconnu » | signé par quelqu'un qui n'est pas dans vos contacts : comparez l'empreinte au téléphone |
+| « non prouvé » | n'importe qui a pu l'envoyer : demandez à la personne avant d'ouvrir ce qu'il contient |
+
 **« Mes contacts »** permet d'en ajouter ou d'en supprimer. Après un mot de passe oublié, vos fichiers
 reviennent avec les 12 mots, mais les contacts sont à ajouter de nouveau.
 
@@ -138,6 +146,7 @@ de passe.
 |---|---|
 | « aucune clé fournie ne permet d'ouvrir ce fichier » | mot de passe incorrect : vérifiez les majuscules et la disposition du clavier |
 | « le coffre de cet ordinateur a disparu » | Plus d'options, « J'ai déjà mes 12 mots » |
+| « signature de l'expéditeur invalide » | le fichier a été changé ou envoyé sous un faux nom : prévenez la personne |
 | « données corrompues, modifiées ou tronquées » | copie incomplète ou disque abîmé : reprenez une sauvegarde ou redemandez le fichier |
 | « déjà présent dans ... » | un élément du même nom existe : choisissez un autre dossier |
 | « ombra ne pourrait pas rouvrir ces noms » | certains noms sont interdits sur votre système : renommez les fichiers cités |

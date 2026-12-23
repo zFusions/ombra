@@ -27,7 +27,8 @@ pub(crate) const WRAPPED_LEN: usize = 48;
 
 const FLAG_ARCHIVE: u8 = 0b0000_0001;
 const FLAG_COMPRESSED: u8 = 0b0000_0010;
-const FLAGS_KNOWN: u8 = FLAG_ARCHIVE | FLAG_COMPRESSED;
+const FLAG_SIGNED: u8 = 0b0000_0100;
+const FLAGS_KNOWN: u8 = FLAG_ARCHIVE | FLAG_COMPRESSED | FLAG_SIGNED;
 
 const SLOT_PASSWORD: u8 = 0x01;
 const SLOT_RECOVERY: u8 = 0x02;
@@ -47,6 +48,8 @@ pub struct Flags {
     pub archive: bool,
     /// Le contenu est compressé avec zstd avant chiffrement.
     pub compressed: bool,
+    /// Le fichier porte la signature chiffrée de son expéditeur. Fixé par le scellement.
+    pub signed: bool,
 }
 
 impl Flags {
@@ -58,6 +61,9 @@ impl Flags {
         if self.compressed {
             b |= FLAG_COMPRESSED;
         }
+        if self.signed {
+            b |= FLAG_SIGNED;
+        }
         b
     }
 
@@ -68,6 +74,7 @@ impl Flags {
         Ok(Self {
             archive: b & FLAG_ARCHIVE != 0,
             compressed: b & FLAG_COMPRESSED != 0,
+            signed: b & FLAG_SIGNED != 0,
         })
     }
 }

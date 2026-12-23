@@ -46,9 +46,13 @@ fn tous_les_vecteurs_s_ouvrent() {
             other => panic!("méthode inconnue {other}"),
         };
         let mut out = Vec::new();
-        open(&[id], &mut sealed.as_slice(), &mut out, &mut |_| {}).unwrap();
+        let (_, payload) = open(&[id], &mut sealed.as_slice(), &mut out, &mut |_| {}).unwrap();
+        assert_eq!(
+            payload.sender.map(|s| s.fingerprint()).as_deref(),
+            (*name == "v1-signed").then_some("ZKZV-NXPD-YFTY-JZUT-6CQS-ERVA")
+        );
         assert_eq!(hex::encode(Sha256::digest(&out)), *sum, "{name}/{kind}");
         count += 1;
     }
-    assert_eq!(count, 7);
+    assert_eq!(count, 8);
 }

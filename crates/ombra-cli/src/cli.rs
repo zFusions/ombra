@@ -236,6 +236,9 @@ pub struct SealArgs {
     /// Chiffre pour l'adresse contenue dans ce fichier. Option répétable.
     #[arg(long, value_name = "FICHIER")]
     pub to_file: Vec<PathBuf>,
+    /// Ne signe pas l'envoi : le destinataire verra « expéditeur non prouvé ».
+    #[arg(long)]
+    pub anonymous: bool,
     /// N'ajoute pas d'accès par mot de passe (un fichier clé est alors requis).
     #[arg(long)]
     pub no_password: bool,
@@ -285,6 +288,7 @@ impl SealArgs {
             no_password: false,
             vault_password_file: None,
             no_vault: false,
+            anonymous: false,
             no_recovery: false,
             kdf: KdfProfile::Default,
             compress: false,

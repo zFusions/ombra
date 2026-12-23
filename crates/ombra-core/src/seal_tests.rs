@@ -14,6 +14,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::header::MAGIC;
 use crate::rand::TestRandom;
+use crate::sender::SENDER_LEN;
 use crate::stream::{FOOTER_LEN, TAG_LEN};
 
 const CHUNK: usize = 1 << DEFAULT_CHUNK_LOG2;
@@ -459,6 +460,7 @@ struct Vector {
     recovery: bool,
     keyfile: bool,
     address: bool,
+    signed: bool,
 }
 
 fn vectors() -> Vec<Vector> {
@@ -470,6 +472,7 @@ fn vectors() -> Vec<Vector> {
             recovery: false,
             keyfile: false,
             address: false,
+            signed: false,
         },
         Vector {
             name: "v1-password-multichunk",
@@ -478,6 +481,7 @@ fn vectors() -> Vec<Vector> {
             recovery: false,
             keyfile: false,
             address: false,
+            signed: false,
         },
         Vector {
             name: "v1-keyfile-exact-multiple",
@@ -486,6 +490,7 @@ fn vectors() -> Vec<Vector> {
             recovery: false,
             keyfile: true,
             address: false,
+            signed: false,
         },
         Vector {
             name: "v1-all-slots",
@@ -494,6 +499,7 @@ fn vectors() -> Vec<Vector> {
             recovery: true,
             keyfile: true,
             address: false,
+            signed: false,
         },
         Vector {
             name: "v1-address",
@@ -502,6 +508,16 @@ fn vectors() -> Vec<Vector> {
             recovery: false,
             keyfile: false,
             address: true,
+            signed: false,
+        },
+        Vector {
+            name: "v1-signed",
+            plaintext: data(CHUNK + 1),
+            password: false,
+            recovery: false,
+            keyfile: false,
+            address: true,
+            signed: true,
         },
     ]
 }
@@ -545,9 +561,15 @@ fn vecteurs_publies_identiques() {
         if v.address {
             recipients.push(Recipient::Address(&address));
         }
+        // Expéditeur des vecteurs signés : l'adresse dérivée de cette clé personnelle.
+        let sender = KeyFile::generate_with(&mut TestRandom::new("ombra/vectors/sender"))
+            .unwrap()
+            .address_secret()
+            .unwrap();
         let mut out = Vec::new();
         seal_with_rng(
             SealOptions::default(),
+            v.signed.then_some(&sender),
             &recipients,
             &mut v.plaintext.as_slice(),
             &mut out,
@@ -704,4 +726,136 @@ fn xwing_vecteurs_officiels() {
         let c: Ciphertext = c;
         assert_eq!(hex::encode(secret.try_decapsulate(&c).unwrap()), ss);
     }
+}
+
+/// Remplace la fin d'un fichier (après l'en-tête) et recalcule la somme publique, comme le ferait
+/// un attaquant.
+fn forge(header: &Header, blocks: &[u8], sender: &[u8]) -> Vec<u8> {
+    let mut out = HashingWriter::new(Vec::new());
+    out.write_all(&header.to_bytes()).unwrap();
+    out.write_all(blocks).unwrap();
+    out.write_all(sender).unwrap();
+    out.finish().unwrap().0
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn expediteur_signe() {
+    let secret = || KeyFile::generate().unwrap().address_secret().unwrap();
+    let (alice, bob, carol) = (secret(), secret(), secret());
+    let open_as = |id: &AddressSecret, bytes: &[u8]| {
+        let mut out = Vec::new();
+        open(
+            &[Identity::Address(id)],
+            &mut &bytes[..],
+            &mut out,
+            &mut |_| {},
+        )
+        .map(|(_, p)| (out, p.sender))
+    };
+    let signed_for = |to: &AddressSecret, plain: &[u8]| {
+        let mut out = Vec::new();
+        seal_signed(
+            SealOptions::default(),
+            &alice,
+            &[Recipient::Address(&to.address())],
+            &mut &plain[..],
+            &mut out,
+            &mut |_| {},
+        )
+        .unwrap();
+        out
+    };
+    for len in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK] {
+        let (out, sender) = open_as(&bob, &signed_for(&bob, &data(len))).unwrap();
+        assert_eq!(out, data(len));
+        assert_eq!(sender, Some(alice.address().sender()));
+    }
+
+    let plain = data(2 * CHUNK);
+    let file = signed_for(&bob, &plain);
+    let (start, end) = (header_len(&file), file.len() - FOOTER_LEN - SENDER_LEN);
+    let (blocks, sender) = (&file[start..end], &file[end..file.len() - FOOTER_LEN]);
+    let header = Header::read(&mut file.as_slice()).unwrap();
+    header.verify_structure(&mut &file[start..]).unwrap();
+    // L'expéditeur n'est pas lisible sans la clé du fichier.
+    let public = alice.address().sender().signing;
+    assert!(!file.windows(32).any(|w| w == public));
+    // Coupé entre deux blocs : le diagnostic reste juste.
+    let cut = &file[..start + CHUNK + TAG_LEN];
+    assert!(matches!(open_as(&bob, cut), Err(Error::Truncated)));
+
+    // Bob, qui a la clé du fichier, le transmet à Carol au nom d'Alice : refusé.
+    let fk = header.unlock(&[Identity::Address(&bob)]).unwrap();
+    let mac = |mut h: Header| {
+        let tag = fk.header_mac(&h.authenticated_bytes()).unwrap().finalize();
+        h.mac.copy_from_slice(tag.into_bytes().as_slice());
+        h
+    };
+    let to_carol = mac(Header {
+        slots: vec![make_slot(&Recipient::Address(&carol.address()), &fk, &mut OsRandom).unwrap()],
+        ..header.clone()
+    });
+    let forwarded = forge(&to_carol, blocks, sender);
+    assert!(matches!(
+        open_as(&carol, &forwarded),
+        Err(Error::SenderAuthFailed)
+    ));
+    // Il change le contenu en gardant la signature d'Alice : refusé.
+    let mut altered = Vec::new();
+    let key = fk.payload_key(&header.payload_salt).unwrap();
+    let stream = stream::make_stream(&key, &header.nonce_prefix).unwrap();
+    stream::encrypt_payload(&stream, CHUNK, &mut &b"faux"[..], &mut altered, &mut |_| {}).unwrap();
+    let forged = forge(&header, &altered, sender);
+    assert!(matches!(
+        open_as(&bob, &forged),
+        Err(Error::SenderAuthFailed)
+    ));
+    // Il retire la signature : le fichier s'ouvre, mais sans expéditeur.
+    let unsigned = mac(Header {
+        flags: Flags::default(),
+        ..header.clone()
+    });
+    assert_eq!(
+        open_as(&bob, &forge(&unsigned, blocks, &[])).unwrap().1,
+        None
+    );
+
+    // Clé faible (point neutre) et signature nulle : vérifie tout avec une règle laxiste.
+    let sender_box = fk.sender_box(&header).unwrap().unwrap();
+    let mut weak = [0u8; 128];
+    weak[0] = 1;
+    weak[64] = 1;
+    let sealed = sender_box.encrypt_for_test(&weak);
+    let forged = forge(&header, blocks, &sealed);
+    assert!(matches!(
+        open_as(&bob, &forged),
+        Err(Error::SenderAuthFailed)
+    ));
+    // Chaque octet de l'expéditeur compte, même avec une somme publique recalculée.
+    for i in 0..SENDER_LEN {
+        let mut bad = sender.to_vec();
+        bad[i] ^= 1;
+        let forged = forge(&header, blocks, &bad);
+        assert!(matches!(
+            open_as(&bob, &forged),
+            Err(Error::SenderAuthFailed)
+        ));
+    }
+
+    // Changer les accès retire la signature, après l'avoir vérifiée.
+    let kf = KeyFile::generate().unwrap();
+    let rekeyed = |bytes: &[u8]| {
+        let mut out = Vec::new();
+        rekey(
+            &[Identity::Address(&bob)],
+            &[Recipient::KeyFile(&kf)],
+            &mut &bytes[..],
+            &mut out,
+            &mut |_| {},
+        )
+        .map(|_| out)
+    };
+    assert_eq!(open_kf(&kf, &rekeyed(&file).unwrap()).unwrap(), plain);
+    assert!(rekeyed(&forged).is_err());
 }

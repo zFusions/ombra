@@ -13,6 +13,7 @@ use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Error, Result};
+use crate::sender::{SENDER_LEN, Sender, SenderBox};
 
 /// Taille du tag Poly1305.
 pub const TAG_LEN: usize = 16;
@@ -47,6 +48,11 @@ impl<W: Write> HashingWriter<W> {
             hasher: Sha256::new(),
             written: 0,
         }
+    }
+
+    /// SHA-256 de ce qui est déjà écrit.
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.hasher.clone().finalize().into()
     }
 
     /// Ajoute la somme de contrôle finale et rend l'écrivain interne.
@@ -137,11 +143,13 @@ pub(crate) fn encrypt_payload<R: Read + ?Sized, W: Write + ?Sized>(
     }
 }
 
-/// Parcourt les blocs chiffrés avec une fenêtre d'avance pour isoler la somme finale.
+/// Parcourt les blocs chiffrés avec une fenêtre d'avance pour isoler la fin du fichier :
+/// expéditeur (si le fichier est signé), puis somme finale.
 struct ChunkReader<'a, R: Read + ?Sized> {
     input: &'a mut R,
     window: Vec<u8>,
     ct_chunk: usize,
+    tail_len: usize,
     hasher: Sha256,
     position: u32,
 }
@@ -151,26 +159,30 @@ enum Chunk {
     Last {
         data: Vec<u8>,
         footer_ok: bool,
-        footer: Vec<u8>,
+        /// SHA-256 de l'en-tête et de tous les blocs.
+        digest: [u8; 32],
+        tail: Vec<u8>,
     },
 }
 
 impl<'a, R: Read + ?Sized> ChunkReader<'a, R> {
-    fn new(input: &'a mut R, chunk_size: usize, header_bytes: &[u8]) -> Self {
+    fn new(input: &'a mut R, chunk_size: usize, header_bytes: &[u8], signed: bool) -> Self {
         let mut hasher = Sha256::new();
         hasher.update(header_bytes);
         let ct_chunk = chunk_size + TAG_LEN;
+        let tail_len = FOOTER_LEN + if signed { SENDER_LEN } else { 0 };
         Self {
             input,
-            window: Vec::with_capacity(ct_chunk + FOOTER_LEN + 1),
+            window: Vec::with_capacity(ct_chunk + tail_len + 1),
             ct_chunk,
+            tail_len,
             hasher,
             position: 0,
         }
     }
 
     fn next_chunk(&mut self) -> Result<Chunk> {
-        let want = self.ct_chunk + FOOTER_LEN + 1;
+        let want = self.ct_chunk + self.tail_len + 1;
         let missing = want.saturating_sub(self.window.len());
         read_up_to(self.input, &mut self.window, missing)?;
         if self.window.len() >= want {
@@ -178,18 +190,22 @@ impl<'a, R: Read + ?Sized> ChunkReader<'a, R> {
             self.hasher.update(&data);
             return Ok(Chunk::Middle(data));
         }
-        if self.window.len() < TAG_LEN + FOOTER_LEN {
+        if self.window.len() < TAG_LEN + self.tail_len {
             return Err(Error::Truncated);
         }
-        let footer = self.window.split_off(self.window.len() - FOOTER_LEN);
+        let tail = self.window.split_off(self.window.len() - self.tail_len);
         let data = core::mem::take(&mut self.window);
         self.hasher.update(&data);
-        let digest = core::mem::take(&mut self.hasher).finalize();
-        let footer_ok = digest.as_slice().ct_eq(&footer).unwrap_u8() == 1;
+        let digest = self.hasher.clone().finalize().into();
+        let (sender, footer) = tail.split_at(self.tail_len - FOOTER_LEN);
+        self.hasher.update(sender);
+        let sum = core::mem::take(&mut self.hasher).finalize();
+        let footer_ok = sum.as_slice().ct_eq(footer).unwrap_u8() == 1;
         Ok(Chunk::Last {
             data,
             footer_ok,
-            footer,
+            digest,
+            tail,
         })
     }
 
@@ -207,15 +223,17 @@ impl<'a, R: Read + ?Sized> ChunkReader<'a, R> {
 type ChunkSink<'a> = dyn FnMut(&[u8], &[u8]) -> Result<()> + 'a;
 
 /// Parcourt, déchiffre et authentifie chaque bloc ; `sink` reçoit (chiffré, clair).
-/// Le dernier bloc et la somme finale sont vérifiés avant l'appel final à `sink`.
+/// Le dernier bloc, la somme finale et l'expéditeur (`sender`, si le fichier est signé) sont
+/// vérifiés avant l'appel final à `sink`.
 fn authenticate_stream<R: Read + ?Sized>(
     stream: &Stream,
     chunk_size: usize,
     header_bytes: &[u8],
+    sender: Option<&SenderBox>,
     input: &mut R,
     sink: &mut ChunkSink<'_>,
-) -> Result<u64> {
-    let mut reader = ChunkReader::new(input, chunk_size, header_bytes);
+) -> Result<(u64, Option<Sender>)> {
+    let mut reader = ChunkReader::new(input, chunk_size, header_bytes, sender.is_some());
     let mut total: u64 = 0;
     loop {
         let position = reader.position;
@@ -232,7 +250,8 @@ fn authenticate_stream<R: Read + ?Sized>(
             Chunk::Last {
                 data,
                 footer_ok,
-                footer,
+                digest,
+                tail,
             } => {
                 let mut buf = Zeroizing::new(data.clone());
                 if stream
@@ -241,7 +260,7 @@ fn authenticate_stream<R: Read + ?Sized>(
                 {
                     // Diagnostic : le fichier a-t-il été coupé pile entre deux blocs ?
                     let mut probe = Zeroizing::new(data);
-                    probe.extend_from_slice(&footer);
+                    probe.extend_from_slice(&tail);
                     let cut = probe.len() == reader.ct_chunk
                         && stream
                             .decrypt_in_place(position, false, &[], &mut *probe)
@@ -258,9 +277,12 @@ fn authenticate_stream<R: Read + ?Sized>(
                 if !footer_ok {
                     return Err(Error::ChecksumMismatch);
                 }
+                let sender = sender
+                    .map(|s| s.open(tail.get(..SENDER_LEN).unwrap_or_default(), &digest))
+                    .transpose()?;
                 total += len_u64(buf.len());
                 sink(&data, &buf)?;
-                return Ok(total);
+                return Ok((total, sender));
             }
         }
     }
@@ -273,35 +295,46 @@ pub(crate) fn decrypt_payload<R: Read + ?Sized, W: Write + ?Sized>(
     stream: &Stream,
     chunk_size: usize,
     header_bytes: &[u8],
+    sender: Option<&SenderBox>,
     input: &mut R,
     output: &mut W,
     progress: &mut dyn FnMut(u64),
-) -> Result<u64> {
+) -> Result<(u64, Option<Sender>)> {
     let mut done: u64 = 0;
-    let total = authenticate_stream(stream, chunk_size, header_bytes, input, &mut |_, plain| {
-        output.write_all(plain)?;
-        done += len_u64(plain.len());
-        progress(done);
-        Ok(())
-    })?;
+    let found = authenticate_stream(
+        stream,
+        chunk_size,
+        header_bytes,
+        sender,
+        input,
+        &mut |_, plain| {
+            output.write_all(plain)?;
+            done += len_u64(plain.len());
+            progress(done);
+            Ok(())
+        },
+    )?;
     output.flush()?;
-    Ok(total)
+    Ok(found)
 }
 
-/// Recopie les blocs chiffrés à l'identique après les avoir authentifiés.
+/// Recopie les blocs chiffrés à l'identique après les avoir authentifiés. L'expéditeur est vérifié
+/// mais pas recopié : sa signature couvre l'ancien en-tête.
 pub(crate) fn copy_payload_verified<R: Read + ?Sized, W: Write + ?Sized>(
     stream: &Stream,
     chunk_size: usize,
     header_bytes: &[u8],
+    sender: Option<&SenderBox>,
     input: &mut R,
     output: &mut W,
     progress: &mut dyn FnMut(u64),
-) -> Result<u64> {
+) -> Result<(u64, Option<Sender>)> {
     let mut done: u64 = 0;
     authenticate_stream(
         stream,
         chunk_size,
         header_bytes,
+        sender,
         input,
         &mut |cipher, plain| {
             output.write_all(cipher)?;
@@ -326,9 +359,10 @@ pub struct StructureReport {
 pub(crate) fn verify_structure<R: Read + ?Sized>(
     chunk_size: usize,
     header_bytes: &[u8],
+    signed: bool,
     input: &mut R,
 ) -> Result<StructureReport> {
-    let mut reader = ChunkReader::new(input, chunk_size, header_bytes);
+    let mut reader = ChunkReader::new(input, chunk_size, header_bytes, signed);
     let mut chunks: u64 = 0;
     let mut plaintext_len: u64 = 0;
     loop {

@@ -23,7 +23,7 @@ suffisent.
 
 - **Pour tout le monde.** Lancez `ombra` sans argument : un menu en français vous guide.
   Aucune connaissance technique n'est nécessaire.
-- **Aucune cryptographie maison.** XChaCha20-Poly1305, Argon2id, HKDF, HMAC-SHA256 et X25519,
+- **Aucune cryptographie maison.** XChaCha20-Poly1305, Argon2id, HKDF, HMAC-SHA256, X25519 et Ed25519,
   issus des bibliothèques auditées RustCrypto et dalek.
 - **Rien n'est restitué s'il a été modifié.** Chaque bloc est authentifié ; un fichier altéré,
   tronqué ou piégé est refusé, et aucune donnée partielle n'est laissée sur le disque.
@@ -31,6 +31,8 @@ suffisent.
   de passe ou perdez l'ordinateur.
 - **Partage sans mot de passe** : chiffrez « pour Léo », son coffre ouvre le fichier. Vos contacts sont
   gardés dans votre coffre chiffré.
+- **Expéditeur vérifié** : ombra affiche « Léo · signature vérifiée » ou vous avertit que l'expéditeur
+  n'est pas prouvé.
 - **Résistant aux ordinateurs quantiques** : le partage combine X25519 et ML-KEM-768 (X-Wing), le
   coffre n'utilise que des clés symétriques de 256 bits. La partie ML-KEM n'est pas encore auditée ; si
   elle cédait, X25519 protégerait encore.
@@ -172,7 +174,7 @@ en ASCII pur. Hors terminal (scripts, journaux), la sortie reste en lignes simpl
   [vecteurs de test](crates/ombra-core/tests/vectors/manifest.txt).
 - [Signaler une vulnérabilité](SECURITY.md).
 
-**Statut : version 0.2, pas encore auditée par un tiers.**
+**Statut : version 0.3, pas encore auditée par un tiers.**
 
 ## Développement
 

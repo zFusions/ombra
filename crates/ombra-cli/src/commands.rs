@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use ombra_core::{
-    Address, FileKey, Flags, Header, Identity, KeyFile, Recipient, SealOptions, SlotKind,
+    Address, FileKey, Flags, Header, Identity, KeyFile, Payload, Recipient, SealOptions, SlotKind,
 };
 
 use serde_json::json;
@@ -222,6 +222,8 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     // Coffre configuré, même si coffre.ombra a disparu : dans ce cas `vault::unlock` échoue et
     // propose la restauration, au lieu de se rabattre sur config.toml.
     let has_vault = vault::exists() || config.vault_fingerprint.is_some();
+    // Un envoi par adresse est signé avec le coffre : le destinataire sait qui l'envoie.
+    let sign = has_vault && !addresses.is_empty() && !args.anonymous;
     // Sans mot de passe dédié, le coffre personnel protège le fichier ; `-k` s'y ajoute.
     let use_vault =
         has_vault && !args.no_vault && args.password_file.is_none() && !args.no_password;
@@ -255,6 +257,12 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     }
     if has_vault || !addresses.is_empty() {
         recovery = None;
+    }
+
+    if sign {
+        protection.push("signé en votre nom".into());
+    } else if !addresses.is_empty() {
+        protection.push("non signé".into());
     }
 
     if args.dry_run {
@@ -334,13 +342,16 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         }
     }
 
-    let password: Option<Secret> = if use_vault {
+    if (use_vault || sign) && opened.is_none() {
+        opened = Some(vault::unlock(ui, args.vault_password_file.as_deref())?);
+    }
+    let signer = match &opened {
+        Some(o) if sign => Some(o.profile.address_secret()?),
+        _ => None,
+    };
+    let password: Option<Secret> = if let Some(o) = opened.as_ref().filter(|_| use_vault) {
         // Les 12 mots redonnent cette clé : un accès X25519 en plus serait le maillon faible.
-        let opened = match opened {
-            Some(o) => o,
-            None => vault::unlock(ui, args.vault_password_file.as_deref())?,
-        };
-        key_files.push(opened.profile.clone());
+        key_files.push(o.profile.clone());
         None
     } else if let Some(pf) = &args.password_file {
         let p = secrets::nfc(&secrets::read_secret_file(pf)?);
@@ -409,6 +420,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         flags: Flags {
             archive: plan.is_some(),
             compressed: args.compress,
+            signed: signer.is_some(),
         },
     };
     let total = plan.as_ref().map(|p| p.bytes);
@@ -416,19 +428,18 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
     let pb = ui.progress(total, "Chiffrement");
     let mut on_progress = |n: u64| pb.set_position(n);
 
+    let encrypt =
+        |input: &mut dyn Read, w: &mut dyn Write, on_progress: &mut dyn FnMut(u64)| match &signer {
+            Some(s) => ombra_core::seal_signed(opts, s, &recipients, input, w, on_progress),
+            None => ombra_core::seal(opts, &recipients, input, w, on_progress),
+        };
     let run = |w: &mut dyn Write,
                on_progress: &mut dyn FnMut(u64)|
      -> Result<ombra_core::SealSummary, CliError> {
         match &plan {
             Some(p) => {
                 let (reader, handle) = archive::spawn_builder(p.clone(), args.compress)?;
-                let sealed = ombra_core::seal(
-                    opts,
-                    &recipients,
-                    &mut Interruptible(reader),
-                    w,
-                    on_progress,
-                );
+                let sealed = encrypt(&mut Interruptible(reader), w, on_progress);
                 match (join_thread(handle, "la lecture des fichiers")?, sealed) {
                     // Le lecteur n'a vu que la fin du tube : la cause est côté chiffrement.
                     (Err(e), Err(cause)) if e.kind() == io::ErrorKind::BrokenPipe => {
@@ -439,14 +450,8 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
                     (Ok(()), sealed) => sealed.map_err(CliError::core),
                 }
             }
-            None => ombra_core::seal(
-                opts,
-                &recipients,
-                &mut Interruptible(io::stdin().lock()),
-                w,
-                on_progress,
-            )
-            .map_err(CliError::core),
+            None => encrypt(&mut Interruptible(io::stdin().lock()), w, on_progress)
+                .map_err(CliError::core),
         }
     };
 
@@ -549,6 +554,7 @@ pub fn seal(ui: &Ui, args: &SealArgs) -> Result<(), CliError> {
         "files": plan.as_ref().map(|p| p.files),
         "dirs": plan.as_ref().map(|p| p.dirs),
         "methods": methods,
+        "signed": signer.is_some(),
         "skipped": skipped,
         "original_deleted": deleted,
     }));
@@ -702,7 +708,7 @@ fn decrypt_archive<T: Send + 'static>(
     input: &mut dyn Read,
     on_progress: &mut dyn FnMut(u64),
     spawn: impl FnOnce(io::PipeReader) -> std::thread::JoinHandle<io::Result<T>>,
-) -> Result<(u64, T), CliError> {
+) -> Result<(Payload, T), CliError> {
     let (reader, writer) = io::pipe().map_err(|e| CliError::io("création d'un tube", &e))?;
     let handle = spawn(reader);
     let decrypted = {
@@ -727,7 +733,7 @@ fn list_archive(
     key: &FileKey,
     input: &mut dyn Read,
     on_progress: &mut dyn FnMut(u64),
-) -> Result<(u64, archive::Listing), CliError> {
+) -> Result<(Payload, archive::Listing), CliError> {
     let compressed = header.flags().compressed;
     decrypt_archive(header, key, input, on_progress, |r| {
         archive::spawn_lister(r, compressed)
@@ -776,7 +782,7 @@ fn open_archive(
         return Ok(());
     }
     warn_leftovers(ui, &dest);
-    let key = unlock::unlock(ui, header, &args.unlock)?;
+    let (key, vault) = unlock::unlock(ui, header, &args.unlock)?;
     fs::create_dir_all(&dest)
         .map_err(|e| CliError::io(&format!("création de {}", dest.display()), &e))?;
 
@@ -797,7 +803,9 @@ fn open_archive(
         archive::spawn_extractor(r, header.flags().compressed, dir, zone)
     });
     pb.finish_and_clear();
-    let (_, report) = decrypted?;
+    let (payload, report) = decrypted?;
+    let (from, sender) =
+        contacts::describe_sender(header, payload.sender.as_ref(), vault.as_deref())?;
 
     let conflicts: Vec<String> = report
         .top_level
@@ -850,6 +858,7 @@ fn open_archive(
             format!("{} fichier(s) · {} dossier(s)", report.files, report.dirs),
         ),
     ];
+    rows.extend(from);
     for (i, n) in names.iter().enumerate() {
         if i == 5 {
             rows.push(Row::bullet(format!("… et {} autre(s)", names.len() - 5)));
@@ -864,7 +873,7 @@ fn open_archive(
     ui.card("Déchiffré et vérifié", Tone::Success, &rows);
     ui.emit_json(&json!({
         "ok": true, "command": "open", "destination": dest.display().to_string(),
-        "entries": names, "files": report.files, "dirs": report.dirs,
+        "entries": names, "files": report.files, "dirs": report.dirs, "sender": sender,
     }));
     Ok(())
 }
@@ -934,7 +943,7 @@ fn open_raw(
     if !to_stdout {
         warn_leftovers(ui, &fsops::parent_dir(&output));
     }
-    let key = unlock::unlock(ui, header, &args.unlock)?;
+    let (key, vault) = unlock::unlock(ui, header, &args.unlock)?;
     if exists(&output)
         && args.force
         && !to_stdout
@@ -947,38 +956,51 @@ fn open_raw(
     }
     let _busy = Busy::start();
     let pb = ui.progress(None, "Déchiffrement");
-    let n = if to_stdout {
+    let payload = if to_stdout {
         // Les données partent au fil de l'eau : l'appelant doit vérifier le code de sortie.
         let mut w = BufWriter::new(io::stdout().lock());
         header.decrypt_payload(&key, &mut input, &mut w, &mut |n| pb.set_position(n))?
     } else {
         let file = AtomicFile::create(&output)?;
-        let n = {
+        let payload = {
             let mut w = file.writer();
-            let n =
+            let payload =
                 header.decrypt_payload(&key, &mut input, &mut w, &mut |n| pb.set_position(n))?;
             w.flush().map_err(|e| CliError::io("écriture", &e))?;
-            n
+            payload
         };
         drop(input);
         fsops::mark_from_internet(file.path(), fsops::internet_zone(&args.file));
         file.commit(args.force)?;
-        n
+        payload
     };
     pb.finish_and_clear();
-    if !to_stdout {
+    let n = payload.plaintext_len;
+    let (from, sender) =
+        contacts::describe_sender(header, payload.sender.as_ref(), vault.as_deref())?;
+    if to_stdout {
+        if !from.is_empty() {
+            ui.card("Déchiffré et vérifié", Tone::Success, &from);
+        }
+    } else {
         ui.card(
             "Déchiffré et vérifié",
             Tone::Success,
             &[
-                Row::kv("Fichier", output.display().to_string()),
-                Row::kv("Taille", crate::ui::bytes(n)),
-                Row::Blank,
-                Row::note("Chaque bloc a été authentifié : le contenu est intact."),
-            ],
+                vec![
+                    Row::kv("Fichier", output.display().to_string()),
+                    Row::kv("Taille", crate::ui::bytes(n)),
+                ],
+                from,
+                vec![
+                    Row::Blank,
+                    Row::note("Chaque bloc a été authentifié : le contenu est intact."),
+                ],
+            ]
+            .concat(),
         );
     }
-    ui.emit_json(&json!({"ok": true, "command": "open", "output": if to_stdout { None } else { Some(output.display().to_string()) }, "bytes": n}));
+    ui.emit_json(&json!({"ok": true, "command": "open", "output": if to_stdout { None } else { Some(output.display().to_string()) }, "bytes": n, "sender": sender}));
     Ok(())
 }
 
@@ -992,7 +1014,9 @@ pub fn info(ui: &Ui, args: &InfoArgs) -> Result<(), CliError> {
     let file_len = meta.len();
     let hlen = u64::try_from(header.encoded_len()).unwrap_or(u64::MAX);
     let ct_chunk = u64::try_from(header.chunk_size()).unwrap_or(u64::MAX) + 16;
-    let payload = file_len.saturating_sub(hlen + 32);
+    let signed = header.flags().signed;
+    let tail = 32 + if signed { ombra_core::SENDER_LEN } else { 0 };
+    let payload = file_len.saturating_sub(hlen + u64::try_from(tail).unwrap_or(u64::MAX));
     let chunks = payload.div_ceil(ct_chunk).max(1);
     let content = payload.saturating_sub(chunks * 16);
 
@@ -1081,6 +1105,9 @@ pub fn info(ui: &Ui, args: &InfoArgs) -> Result<(), CliError> {
             "vulnérable à terme (clé de secours X25519) : ombra vault update DOSSIER"
         },
     ));
+    if signed {
+        rows.push(Row::kv("Expéditeur", "signé (visible à l'ouverture)"));
+    }
     rows.push(Row::Blank);
     rows.push(Row::note(
         "Aucun nom de fichier, aucune date ni aucun secret n'est lisible sans la clé.",
@@ -1095,7 +1122,7 @@ pub fn info(ui: &Ui, args: &InfoArgs) -> Result<(), CliError> {
         "format_version": header.version(), "suite": "xchacha20poly1305-stream-be32",
         "file_bytes": file_len, "content_bytes_approx": content, "chunk_size": header.chunk_size(), "chunks": chunks,
         "archive": header.flags().archive, "compressed": header.flags().compressed, "slots": slots,
-        "post_quantum": post_quantum,
+        "post_quantum": post_quantum, "signed": signed,
     }));
     Ok(())
 }
@@ -1125,7 +1152,7 @@ pub fn verify(ui: &Ui, args: &VerifyArgs) -> Result<(), CliError> {
         ui.emit_json(&json!({"ok": true, "command": "verify", "mode": "quick", "chunks": rep.chunks, "authenticated": false}));
         return Ok(());
     }
-    let key = unlock::unlock(ui, &header, &args.unlock)?;
+    let (key, vault) = unlock::unlock(ui, &header, &args.unlock)?;
     let pb = ui.progress(None, "Vérification");
     let mut on_progress = |n: u64| pb.set_position(n);
     let checked = if header.flags().archive {
@@ -1136,16 +1163,23 @@ pub fn verify(ui: &Ui, args: &VerifyArgs) -> Result<(), CliError> {
             .map_err(CliError::core)
     };
     pb.finish_and_clear();
-    let n = checked?;
+    let payload = checked?;
+    let n = payload.plaintext_len;
+    let (from, sender) =
+        contacts::describe_sender(&header, payload.sender.as_ref(), vault.as_deref())?;
     ui.card(
         "Intégrité vérifiée",
         Tone::Success,
         &[
-            Row::kv("Fichier", args.file.display().to_string()),
-            Row::kv("Authentifié", crate::ui::bytes(n)),
-            Row::kv_tone("Résultat", "aucune altération", Tone::Success),
-        ],
+            vec![
+                Row::kv("Fichier", args.file.display().to_string()),
+                Row::kv("Authentifié", crate::ui::bytes(n)),
+                Row::kv_tone("Résultat", "aucune altération", Tone::Success),
+            ],
+            from,
+        ]
+        .concat(),
     );
-    ui.emit_json(&json!({"ok": true, "command": "verify", "mode": "full", "bytes": n, "authenticated": true}));
+    ui.emit_json(&json!({"ok": true, "command": "verify", "mode": "full", "bytes": n, "authenticated": true, "sender": sender}));
     Ok(())
 }

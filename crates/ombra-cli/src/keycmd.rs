@@ -309,6 +309,9 @@ fn recover(ui: &Ui, args: &RecoverArgs<'_>) -> Result<(), CliError> {
     if others > key_files.len() + usize::from(input.profile.is_some()) {
         ui.warn("Les autres accès (fichier clé, adresse) ne sont pas conservés (ajoutez -k pour garder un fichier clé).");
     }
+    if header.flags().signed {
+        ui.warn("La signature de l'expéditeur sera retirée : ce fichier ne prouvera plus qui l'a envoyé.");
+    }
     if in_place
         && !ui.confirm(
             &format!(

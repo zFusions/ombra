@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use ombra_core::Address;
+use ombra_core::{Address, Header, Sender, SlotKind};
 use serde_json::json;
 
 use crate::cli::ContactCommand;
@@ -69,6 +69,63 @@ fn check_name(name: &str) -> Result<String, CliError> {
         ));
     }
     Ok(name)
+}
+
+/// Qui a envoyé ce fichier : lignes à afficher, et valeur JSON. Rien pour un fichier qui n'est
+/// ni signé ni chiffré pour une adresse. `vault` : le coffre, s'il a servi à ouvrir le fichier.
+pub fn describe_sender(
+    header: &Header,
+    sender: Option<&Sender>,
+    vault: Option<&Opened>,
+) -> Result<(Vec<Row>, serde_json::Value), CliError> {
+    let Some(sender) = sender else {
+        if !header.slots().iter().any(|s| s.kind() == SlotKind::Address) {
+            return Ok((Vec::new(), serde_json::Value::Null));
+        }
+        let text = "non prouvé : n'importe qui a pu envoyer ce fichier";
+        return Ok((
+            vec![Row::kv_tone("Expéditeur", text, Tone::Warn)],
+            json!({"status": "unsigned"}),
+        ));
+    };
+    let fingerprint = sender.fingerprint();
+    if let Some(vault) = vault {
+        // Un contact d'abord : son nom vient du coffre, jamais du fichier reçu.
+        let known = vault
+            .contacts
+            .iter()
+            .find(|c| c.address.sender() == *sender);
+        if let Some(c) = known {
+            return Ok((
+                vec![Row::kv_tone(
+                    "Expéditeur",
+                    format!("{} · signature vérifiée", c.name),
+                    Tone::Success,
+                )],
+                json!({"status": "contact", "name": c.name, "fingerprint": fingerprint}),
+            ));
+        }
+        let ours = vault.address_secrets()?;
+        if ours.iter().any(|s| s.address().sender() == *sender) {
+            return Ok((
+                vec![Row::kv_tone("Expéditeur", "vous", Tone::Success)],
+                json!({"status": "self", "fingerprint": fingerprint}),
+            ));
+        }
+    }
+    let text = if vault.is_some() {
+        "inconnu : pas dans vos contacts"
+    } else {
+        "signé, mais vos contacts n'ont pas été consultés"
+    };
+    Ok((
+        vec![
+            Row::kv_tone("Expéditeur", text, Tone::Warn),
+            Row::kv_tone("Empreinte", fingerprint.clone(), Tone::Accent),
+            Row::text("Appelez la personne : son « Mon adresse » doit afficher cette empreinte."),
+        ],
+        json!({"status": "unknown", "fingerprint": fingerprint}),
+    ))
 }
 
 /// Enregistre un contact. Une adresse déjà connue n'est jamais remplacée en silence.

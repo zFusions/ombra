@@ -37,7 +37,7 @@ assemble des constructions standard, sur le modèle du format age.
 | 8 | 2 | `version` | `1`. Toute autre valeur : rejet. |
 | 10 | 2 | `suite` | `0x0001`. Toute autre valeur : rejet. |
 | 12 | 1 | `chunk_log2` | 16 à 24. Taille de bloc `C = 2^chunk_log2`. Défaut 16 (64 Kio). |
-| 13 | 1 | `flags` | bit 0 : archive tar ; bit 1 : zstd. Bits 2 à 7 : 0, sinon rejet. |
+| 13 | 1 | `flags` | bit 0 : archive tar ; bit 1 : zstd ; bit 2 : signé (section 7). Bits 3 à 7 : 0, sinon rejet. |
 | 14 | 1 | `slot_count` | 1 à 8 |
 | 15 | var | `slots` | `slot_count` emplacements (section 4) |
 | | 16 | `payload_salt` | aléatoire |
@@ -134,7 +134,29 @@ C'est la construction STREAM-BE32 (Hoang, Reyhanitabar, Rogaway, Vizár, 2015).
 Le compteur et le drapeau final rendent détectables la réorganisation, la suppression, la
 duplication et la troncature des blocs.
 
-## 7. Somme finale
+## 7. Expéditeur (si le bit 2 de `flags` est à 1)
+
+Placé entre le dernier bloc et la somme finale, 144 octets :
+
+```
+D        = SHA-256(tous les octets, de magic à la fin du dernier bloc)
+H_kem    = SHA-256(clé publique X-Wing de l'expéditeur, 1216 octets)
+sig      = Ed25519(clé de signature, "ombra/v1/sender-signature" || H_kem || D)
+K_sender = HKDF(payload_salt, FK, "ombra/v1/sender")
+champ    = AEAD-Encrypt(K_sender, nonce nul, aad vide, clé Ed25519 (32) || H_kem (32) || sig (64))
+```
+
+- `K_sender` ne chiffre qu'un seul message : le nonce nul est sans danger.
+- La signature couvre l'en-tête, donc la liste des accès : un destinataire ne peut ni changer le
+  contenu, ni transmettre le fichier à un autre sous le nom de l'expéditeur.
+- Le lecteur **doit** la vérifier avant de rendre le dernier bloc, en refusant les clés Ed25519 de
+  petit ordre et les signatures non canoniques. Une signature fausse est une erreur, jamais « non signé ».
+- Changer les accès d'un fichier (`rekey`) retire ce champ et remet le bit 2 à 0.
+- Le fait que le fichier soit signé est visible ; l'expéditeur ne l'est qu'avec la clé du fichier.
+
+Ajouté dans ombra 0.3 : une version antérieure refuse ces fichiers (indicateur inconnu).
+
+## 8. Somme finale
 
 `footer = SHA-256(tous les octets du fichier depuis magic jusqu'à la fin du dernier bloc)`.
 
@@ -143,21 +165,22 @@ recalculer. Elle sert à `ombra verify --quick` pour détecter une corruption ac
 (disque, transfert) sans clé. Le lecteur complet la vérifie aussi et refuse le fichier si elle est
 fausse.
 
-## 8. Découpage à la lecture
+## 9. Découpage à la lecture
 
-Un lecteur en flux garde une fenêtre de `C + 16 + 32 + 1` octets d'avance :
+Un lecteur en flux garde une fenêtre de `C + 16 + 32 + 1` octets d'avance (144 de plus pour un
+fichier signé, dont le champ expéditeur précède la somme finale) :
 
 - si plus de `C + 16 + 32` octets restent, les `C + 16` premiers forment un bloc intermédiaire ;
 - sinon, les 32 derniers octets sont la somme finale et ce qui précède est le dernier bloc
   (au moins 16 octets, sinon le fichier est tronqué).
 
-## 9. Libération des données
+## 10. Libération des données
 
 Le texte clair d'un bloc n'est authentique qu'**après** la vérification de son tag, et l'ensemble
 n'est complet qu'après le dernier bloc et la somme finale. Une implémentation doit écrire dans un
 emplacement temporaire et ne le rendre visible qu'en cas de succès total.
 
-## 10. Encodage texte des clés
+## 11. Encodage texte des clés
 
 `PRÉFIXE-XXXX-XXXX-...` : préfixe de 4 caractères, puis Base32 RFC 4648 (sans `=`) de
 `clé (32) || somme (3)`, en groupes de 4 séparés par `-`.
@@ -168,16 +191,17 @@ emplacement temporaire et ne le rendre visible qu'en cas de succès total.
 | `OMR1` | secret de récupération X25519 (secret) |
 | `OMP1` | clé publique de récupération (publique) |
 | `OMK1` | fichier clé (secret) |
-| `OMA1` | adresse de partage X-Wing (publique, 1216 octets) |
+| `OMA1` | adresse de partage : clé X-Wing (1216) puis clé Ed25519 (32), publiques |
 
-Une adresse suit la même règle avec 1216 octets au lieu de 32, sans groupes (1956 caractères). Dans un
+Une adresse a la même somme de contrôle, mais s'écrit `OMA1-` suivi de Base64 standard sans `=` (1673
+caractères, majuscules et minuscules distinctes). Une clé Ed25519 de petit ordre est refusée. Dans un
 fichier adresse, les lignes `#` et les retours à la ligne sont ignorés. Son **empreinte**, à comparer de
-vive voix, est `Base32(SHA-256("ombra/v1/address-fingerprint" || clé)[0..15])` en groupes de 4.
+vive voix, est `Base32(SHA-256("ombra/v1/address-fingerprint" || H_kem || clé Ed25519)[0..15])` en groupes de 4.
 
 À la lecture : espaces, `-` et `_` ignorés, casse ignorée ; après le préfixe, `0`, `1` et `8` sont lus
 `O`, `I` et `B`.
 
-## 11. Évolution du format
+## 12. Évolution du format
 
 - Toute modification incompatible incrémente `version`. Un lecteur v1 rejette les autres versions.
 - Un nouvel algorithme reçoit un nouvel identifiant de `suite`.
@@ -203,7 +227,7 @@ Le coffre n'introduit aucune primitive nouvelle : il réutilise le format v1.
   ils avaient aussi un emplacement `0x02`, inutile (les 12 mots redonnent la clé personnelle) et seul
   vulnérable au quantique ; `ombra vault update` le retire.
 - **Adresse de partage** : `HKDF(salt vide, clé personnelle, "ombra/v1/address-secret")` donne les 32
-  octets de la clé secrète X-Wing. L'adresse se retrouve donc à partir des 12 mots.
+  octets de la clé secrète X-Wing, et `"ombra/v1/signing-secret"` la graine Ed25519. L'adresse se retrouve donc à partir des 12 mots.
 - **Contacts** : lignes `contact OMA1-... Nom` dans le coffre, donc chiffrées et authentifiées.
 - **Clés précédentes** : après de nouveaux 12 mots, le coffre contient plusieurs lignes `OMK1-...` ;
   la première est l'actuelle, les suivantes ne servent qu'à ouvrir les anciens fichiers.

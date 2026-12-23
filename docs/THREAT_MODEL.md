@@ -1,7 +1,7 @@
 # Modèle de menace d'ombra
 
 Ce document dit noir sur blanc ce qu'ombra protège et ce qu'il ne protège pas.
-Il s'applique au format v1 (`docs/FORMAT.md`) et à la version 0.2 de l'outil.
+Il s'applique au format v1 (`docs/FORMAT.md`) et à la version 0.3 de l'outil.
 
 ## 1. Ce que l'on protège
 
@@ -85,14 +85,17 @@ marque.
 | Taille | la taille du contenu est visible : à l'octet près pour un flux brut, à 512 octets près pour un fichier ou dossier (archive) ; avec `--compress`, la taille compressée peut donner des indices sur le contenu | ne pas compresser des données sensibles à cette fuite |
 | Nombre de méthodes d'accès | `info` montre les types d'accès (mot de passe, récupération, fichier clé) et les paramètres Argon2 | sans conséquence pour la confidentialité |
 | `verify --quick` | contrôle une somme SHA-256 non secrète : détecte la corruption accidentelle, **pas** une modification volontaire | utiliser `verify` sans `--quick` |
-| `key recover` | change les méthodes d'accès mais garde la clé de contenu : une **ancienne copie** du fichier s'ouvre encore avec l'ancien mot de passe | si un mot de passe est compromis, déchiffrer puis rechiffrer entièrement |
+| `key recover` | retire la signature de l'expéditeur, change les méthodes d'accès mais garde la clé de contenu : une **ancienne copie** du fichier s'ouvre encore avec l'ancien mot de passe | si un mot de passe est compromis, déchiffrer puis rechiffrer entièrement |
 | Fichiers piégés coûteux (A4) | les paramètres Argon2 sont bornés (4 Gio, 64 passes) ; au-delà du profil `paranoid`, ombra demande confirmation avant de calculer. Une archive compressée fabriquée par quelqu'un qui connaît la clé peut remplir le disque lors de l'extraction (le dossier temporaire est supprimé en cas d'échec) | n'ouvrir que des fichiers de sources connues, surveiller l'espace disque |
 | Suppression de l'original | `--delete-original` déchiffre et relit toute l'archive, compare le nombre de fichiers, de dossiers et d'octets avec l'original, et refuse si l'original contient des liens ou si la taille ou la date d'un fichier a changé depuis le chiffrement (contrôle refait après votre confirmation). Un programme qui modifie un fichier en gardant sa taille et sa date reste indétectable | ne pas modifier les fichiers pendant l'opération |
 | Coffre personnel | un fichier chiffré avec le coffre ne s'ouvre qu'avec la clé personnelle (256 bits, dans le coffre) ou les 12 mots. Le coffre est protégé par Argon2id 1 Gio / 4 passes appliqué à HMAC(secret d'appareil, mot de passe). Un logiciel qui tourne dans votre session (A5) peut lire le trousseau et enregistrer le mot de passe : la liaison à l'appareil ne protège pas contre lui | garder la session saine ; en cas de doute, rechiffrer avec de nouveaux 12 mots |
 | 12 mots de secours | qui les lit ouvre tous les fichiers du coffre, sur n'importe quel ordinateur ; ils ne sont jamais enregistrés par ombra | papier uniquement, rangé en lieu sûr. Feuille vue ou perdue : `ombra setup` crée de nouveaux mots, puis `ombra vault update` met à jour les anciens fichiers, et une copie déjà volée reste lisible avec les anciens mots |
 | Adresse ombra | l'adresse ne permet que de chiffrer. ombra ne peut pas savoir à qui elle appartient : quelqu'un qui la remplace pendant son envoi recevrait des fichiers lisibles par lui | comparer l'empreinte au téléphone avant d'enregistrer le contact |
 | Carnet de contacts | gardé dans le coffre chiffré et authentifié : remplacer l'adresse d'un contact demande le mot de passe, et ombra refuse de changer une adresse connue. Qui peut écrire sur le disque peut remettre une **ancienne copie** du coffre. Les 12 mots ne redonnent pas les contacts | revérifier l'empreinte en cas de doute |
-| Expéditeur non prouvé | un fichier reçu par adresse peut venir de n'importe qui : l'adresse est publique et ombra ne signe pas l'expéditeur | confirmer avec l'expéditeur, rester prudent avec le contenu |
+| Expéditeur | un envoi par adresse fait avec un coffre est signé (Ed25519) : ombra nomme l'expéditeur s'il est dans vos contacts. Un fichier **non signé** (sans coffre, `--anonymous`) peut venir de n'importe qui, et un destinataire malhonnête peut retirer une signature. La signature ne dit rien de la date : un ancien fichier peut être renvoyé | se méfier de « non prouvé » et « inconnu », comparer l'empreinte au téléphone |
+| La signature est une preuve | le destinataire peut montrer à d'autres que le fichier vient de vous | `--anonymous` pour un envoi que vous voulez pouvoir nier |
+| Signature et quantique | Ed25519 n'est pas post-quantique : un futur ordinateur quantique pourrait fabriquer de fausses signatures, mais pas lire les fichiers | les signatures reçues d'ici là restent valables |
+| Vol du coffre ouvert ou des 12 mots | donne aussi la clé de signature : le voleur peut envoyer en votre nom | nouveaux 12 mots, et prévenir vos contacts : votre adresse change |
 | Mise à jour des anciens fichiers | `ombra vault update` change les accès sans changer la clé de contenu : une ancienne copie reste lisible avec les anciens 12 mots, et vulnérable au quantique si elle a un accès X25519 | si les mots ont été vus, considérer comme lisibles les copies déjà sorties |
 | Intégration à Windows | l'association pointe vers l'emplacement d'`ombra.exe` : un programme capable de remplacer ce fichier serait lancé à sa place (relève de A5) | garder `ombra.exe` dans un dossier stable, pas dans Téléchargements |
 | Obscurcissement | ombra ne « cache » rien par obscurcissement : cela n'ajoute aucune sécurité. Le format est public, la sécurité repose uniquement sur les secrets | sans objet |
@@ -104,12 +107,12 @@ marque.
 ## 5. Hypothèses
 
 - Le générateur aléatoire du système d'exploitation est sûr.
-- Les primitives (XChaCha20-Poly1305, Argon2id, HKDF, HMAC-SHA256, X25519) et leurs
+- Les primitives (XChaCha20-Poly1305, Argon2id, HKDF, HMAC-SHA256, X25519, Ed25519) et leurs
   implémentations RustCrypto et dalek sont correctes. Elles sont largement utilisées et ont été
   auditées (sauf ML-KEM et X-Wing, voir plus haut), mais **ombra lui-même n'a pas encore fait l'objet d'un audit externe**.
 - Le binaire exécuté est bien celui publié (vérifier l'attestation de provenance, voir README).
 
 ## 6. Statut
 
-Version 0.2, non auditée. Avant toute utilisation pour des données critiques, un audit externe
+Version 0.3, non auditée. Avant toute utilisation pour des données critiques, un audit externe
 du format, du noyau `ombra-core` et de l'extraction est recommandé.

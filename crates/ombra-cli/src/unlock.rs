@@ -1,5 +1,7 @@
 //! Rassemble les secrets de déverrouillage et ouvre un en-tête, avec nouvelles tentatives.
 
+use std::rc::Rc;
+
 use ombra_core::{
     AddressSecret, Argon2Params, Error as CoreError, FileKey, Header, Identity, KeyFile,
     RecoverySecret, Slot, SlotKind,
@@ -10,7 +12,7 @@ use crate::cli::UnlockArgs;
 use crate::errors::CliError;
 use crate::secrets::{self, RecoveryInput, Secret};
 use crate::ui::Ui;
-use crate::vault;
+use crate::vault::{self, Opened};
 
 const MAX_TRIES: u32 = 3;
 
@@ -106,7 +108,12 @@ fn check_kdf_cost(ui: &Ui, header: &Header) -> Result<(), CliError> {
 }
 
 /// Ouvre l'en-tête avec les moyens fournis, ou en les demandant en mode interactif.
-pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, CliError> {
+/// Rend aussi le coffre s'il a servi : ses contacts nomment l'expéditeur.
+pub fn unlock(
+    ui: &Ui,
+    header: &Header,
+    args: &UnlockArgs,
+) -> Result<(FileKey, Option<Rc<Opened>>), CliError> {
     let mut u = Unlockers::default();
     for path in &args.key_files {
         u.key_files.push(secrets::load_key_file(path)?);
@@ -137,7 +144,7 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
         let result = header.unlock(&ids);
         spinner.finish_and_clear();
         match result {
-            Ok(key) => return Ok(key),
+            Ok(key) => return Ok((key, Some(opened))),
             Err(CoreError::NoMatchingKey) => {
                 ui.warn("Ce fichier n'a pas été chiffré pour votre coffre.");
             }
@@ -177,7 +184,7 @@ pub fn unlock(ui: &Ui, header: &Header, args: &UnlockArgs) -> Result<FileKey, Cl
         let result = header.unlock(&u.identities());
         spinner.finish_and_clear();
         match result {
-            Ok(key) => return Ok(key),
+            Ok(key) => return Ok((key, None)),
             Err(CoreError::NoMatchingKey) if prompted && tries < MAX_TRIES => {
                 ui.warn(&format!("Mot de passe incorrect ({tries}/{MAX_TRIES})."));
                 u.passwords.clear();

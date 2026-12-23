@@ -9,13 +9,15 @@ An open source command line tool.
 
 - **For everyone**: run `ombra` with no argument for a guided menu (French interface for now).
 - **No home-made cryptography**: XChaCha20-Poly1305 (STREAM), Argon2id, HKDF-SHA256, HMAC-SHA256 and
-  X25519 from the audited RustCrypto and dalek libraries.
+  X25519 and Ed25519 from the audited RustCrypto and dalek libraries.
 - **Nothing tampered with is ever restored**: every 64 KiB block is authenticated; altered,
   truncated or malicious files are rejected and no partial data is left on disk.
 - **12 recovery words**: written once on paper, they reopen your files if you forget the password or
   lose the computer.
 - **Share without a password**: encrypt "to Leo", their vault opens the file. Contacts live in your
   encrypted vault.
+- **Verified sender**: ombra shows who sent a file (signed, matched against your contacts), or warns that
+  the sender is not proven.
 - **Quantum resistant**: sharing combines X25519 and ML-KEM-768 (X-Wing), the vault only uses 256-bit
   symmetric keys. The ML-KEM part is not audited yet; if it failed, X25519 would still protect you.
 - **File names and dates are encrypted** too.
@@ -60,7 +62,7 @@ exit code.
 
 ## Status
 
-Version 0.2, **not yet audited by a third party**. Report vulnerabilities privately, see
+Version 0.3, **not yet audited by a third party**. Report vulnerabilities privately, see
 [SECURITY.md](../SECURITY.md).
 
 ## License

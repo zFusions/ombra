@@ -28,7 +28,7 @@ use crate::device;
 use crate::errors::{CliError, exit};
 use crate::fsops::AtomicFile;
 use crate::secrets::{self, Secret};
-use crate::ui::Ui;
+use crate::ui::{Ui, printable};
 
 const FILE_NAME: &str = "coffre.ombra";
 const MAX_TRIES: u32 = 3;
@@ -58,6 +58,8 @@ pub struct Opened {
     /// Clés personnelles d'anciens 12 mots : elles ouvrent encore les fichiers d'avant.
     pub previous: Vec<KeyFile>,
     pub contacts: Vec<Contact>,
+    /// Contacts dont l'adresse vient d'une version d'essai : illisibles, à ajouter de nouveau.
+    lost_contacts: Vec<String>,
     /// Secret donné à Argon2id à l'ouverture : permet d'enregistrer un contact sans redemander
     /// le mot de passe.
     kdf_secret: Zeroizing<Vec<u8>>,
@@ -197,6 +199,7 @@ fn parse(text: &str) -> Result<Opened, CliError> {
     let mut previous = Vec::new();
     let mut recovery = None;
     let mut contacts = Vec::new();
+    let mut lost_contacts = Vec::new();
     for line in text.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -214,10 +217,14 @@ fn parse(text: &str) -> Result<Opened, CliError> {
             .strip_prefix(CONTACT)
             .and_then(|rest| rest.split_once(' '))
         {
-            contacts.push(Contact {
-                name: name.to_string(),
-                address: Address::from_encoded(address).map_err(|_| invalid())?,
-            });
+            // Un contact illisible ne doit pas fermer l'accès aux fichiers.
+            match Address::from_encoded(address) {
+                Ok(address) => contacts.push(Contact {
+                    name: name.to_string(),
+                    address,
+                }),
+                Err(_) => lost_contacts.push(name.to_string()),
+            }
         } else {
             return Err(invalid());
         }
@@ -228,6 +235,7 @@ fn parse(text: &str) -> Result<Opened, CliError> {
             recovery,
             previous,
             contacts,
+            lost_contacts,
             kdf_secret: Zeroizing::default(),
         }),
         _ => Err(invalid()),
@@ -392,7 +400,7 @@ fn ask_and_open(ui: &Ui, password_file: Option<&Path>) -> Result<Opened, CliErro
         if configured() {
             return Err(CliError::with_hint(
                 "le coffre de cet ordinateur a disparu (coffre.ombra introuvable)",
-                "restaurez-le avec vos 12 mots : ombra vault restore. Pour vous en passer cette fois : --no-vault",
+                "restaurez-le avec vos 12 mots : ombra vault restore. Pour vous en passer cette fois : --no-vault (et --anonymous pour un envoi)",
             ));
         }
         return Err(CliError::with_hint(
@@ -407,7 +415,7 @@ fn ask_and_open(ui: &Ui, password_file: Option<&Path>) -> Result<Opened, CliErro
     if !ui.interactive() {
         return Err(CliError::usage(
             "le coffre demande son mot de passe",
-            "lancez la commande dans un terminal, ou ajoutez --vault-password-file FICHIER (--no-vault pour ne pas l'utiliser)",
+            "lancez la commande dans un terminal, ou ajoutez --vault-password-file FICHIER (ou --no-vault, et --anonymous pour un envoi non signé)",
         ));
     }
     for n in 1..=MAX_TRIES {
@@ -439,7 +447,15 @@ fn attempt_one(ui: &Ui, password: &str) -> Result<Option<Opened>, CliError> {
     let res = read(&secret);
     spinner.finish_and_clear();
     match res {
-        Ok(o) => Ok(Some(o)),
+        Ok(o) => {
+            for name in &o.lost_contacts {
+                ui.warn(&format!(
+                    "L'adresse de {} vient d'une version d'essai : demandez-lui la nouvelle.",
+                    printable(name)
+                ));
+            }
+            Ok(Some(o))
+        }
         Err(e) if e.code == "wrong_key" => Ok(None),
         Err(e) => Err(e),
     }
@@ -460,6 +476,7 @@ pub fn install(
         recovery: phrase.recovery_secret()?.public_key(),
         previous,
         contacts,
+        lost_contacts: Vec::new(),
         kdf_secret: Zeroizing::default(),
     };
     let fp = fingerprint(&opened.recovery);
@@ -598,6 +615,7 @@ mod tests {
                     name: "Léo du 3e".into(),
                     address: phrase.profile_key()?.address_secret()?.address(),
                 }],
+                lost_contacts: Vec::new(),
                 kdf_secret: Zeroizing::default(),
             })
         };
@@ -619,6 +637,12 @@ mod tests {
         let found = reread.contact(" LÉO DU 3E ").map(|c| &c.address);
         assert!(found.is_some() && found == second.contacts.first().map(|c| &c.address));
         assert!(reread.contact("Léo").is_none());
+        // Une adresse illisible n'empêche pas d'ouvrir le coffre.
+        let old = parse(&format!("{}contact OMA1-ABCD Zoé\n", *contents(&second)))?;
+        assert_eq!(
+            (old.contacts.len(), old.lost_contacts),
+            (1, vec!["Zoé".to_string()])
+        );
         Ok(())
     }
 }

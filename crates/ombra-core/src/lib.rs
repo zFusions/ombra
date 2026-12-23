@@ -4,7 +4,7 @@
 //! de fichiers open source.
 //!
 //! Aucune primitive n'est inventée : XChaCha20-Poly1305 (STREAM-BE32), Argon2id,
-//! HKDF-SHA256, HMAC-SHA256, X25519 et X-Wing (X25519 + ML-KEM-768) proviennent des crates
+//! HKDF-SHA256, HMAC-SHA256, X25519, X-Wing (X25519 + ML-KEM-768) et Ed25519 proviennent des crates
 //! `RustCrypto` et `dalek`.
 //! Le format est spécifié dans `docs/FORMAT.md`.
 //!
@@ -28,6 +28,7 @@ mod keys;
 mod phrase;
 mod rand;
 mod seal;
+mod sender;
 mod stream;
 
 pub use error::{Error, Result};
@@ -38,5 +39,8 @@ pub use header::{
 pub use kdf::Argon2Params;
 pub use keys::{Address, AddressSecret, KeyFile, RecoveryPublicKey, RecoverySecret};
 pub use phrase::{PHRASE_WORDS, RecoveryPhrase};
-pub use seal::{FileKey, Identity, Recipient, SealOptions, SealSummary, open, rekey, seal};
+pub use seal::{
+    FileKey, Identity, Payload, Recipient, SealOptions, SealSummary, open, rekey, seal, seal_signed,
+};
+pub use sender::{SENDER_LEN, Sender};
 pub use stream::{FOOTER_LEN, StructureReport, TAG_LEN};

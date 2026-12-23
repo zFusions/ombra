@@ -126,6 +126,14 @@ impl CliError {
                      n'a été conservée. Utilisez une copie intacte (sauvegarde).",
                 ),
             ),
+            CoreError::SenderAuthFailed => (
+                "sender",
+                exit::INTEGRITY,
+                Some(
+                    "quelqu'un a changé ce fichier ou l'envoie sous un faux nom. Aucune donnée n'a été \
+                     conservée. Prévenez la personne qui devait vous l'envoyer.",
+                ),
+            ),
             CoreError::NotOmbra | CoreError::MalformedHeader(_) => (
                 "format",
                 exit::FORMAT,

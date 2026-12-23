@@ -112,6 +112,14 @@ The recipient must have created a vault (part 3).
    same one. Give them a name: next time, just pick it from the list.
 4. Send the `.ombra` file: they open it with their vault password. No password to pass on.
 
+When you open a file, ombra tells you who sent it ("Expéditeur"):
+
+| "Expéditeur" line | Meaning |
+|---|---|
+| "Léo · signature vérifiée" | the file really comes from Léo |
+| "inconnu" (unknown) | signed by someone who is not in your contacts: compare the fingerprint by phone |
+| "non prouvé" (not proven) | anyone could have sent it: ask the person before opening what is inside |
+
 **"Mes contacts"** (my contacts) lets you add or remove people. After a forgotten password, the 12 words
 bring your files back, but contacts must be added again.
 
